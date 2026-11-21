@@ -62,6 +62,13 @@ DATA_DIR = REPO_ROOT / "data" / "grid"
 REFERENCE_SET = SITE_SET
 
 VERSION = VERSION_ID
+
+# The site classes a database is checked against come from its own manifest,
+# not from DEFAULT_SITE_CLASSES. A database is a record of what was built, and
+# the code's default set is free to change afterwards -- it went from four
+# classes to six on 2026-11-20, which does not make every grid built before
+# then four-sixths of a grid. This is the fallback for a manifest old enough
+# not to declare them.
 SITE_CLASSES = list(DEFAULT_SITE_CLASSES)
 RTOL = 0.02
 
@@ -120,14 +127,29 @@ def check_cache_untouched() -> None:
     ok(f"{CACHE_DIR.relative_to(REPO_ROOT)} matches the commit")
 
 
-def check_database(table: pd.DataFrame, spec, refused=()) -> None:
+def declared_classes(manifest) -> list:
+    """The site classes a database says it was built with.
+
+    Falls back to the code's current default set for a manifest that predates
+    the field, which is the best available guess and the behaviour this check
+    had before.
+    """
+    declared = (manifest or {}).get("site_classes")
+    return list(declared) if declared else list(SITE_CLASSES)
+
+
+def check_database(table: pd.DataFrame, spec, refused=(), site_classes=None) -> None:
     """Shape, coverage and plausibility of the stored values.
 
     ``refused`` is the manifest's list of (node, class) pairs the hazard service
     would not compute. Those are expected to be absent; anything else absent is
     a gap, and a declared pair that is actually present inflates the row count
     and fails here too.
+
+    ``site_classes`` is what the database claims to cover; see
+    :func:`declared_classes`.
     """
+    site_classes = list(site_classes or SITE_CLASSES)
     section("2. Database integrity")
 
     if list(table.columns) != GRID_COLUMNS:
@@ -143,11 +165,28 @@ def check_database(table: pd.DataFrame, spec, refused=()) -> None:
         )
         for entry in refused
     }
-    expected = len(spec) * len(SITE_CLASSES) - len(refused_keys)
+    expected = len(spec) * len(site_classes) - len(refused_keys)
     if len(table) != expected:
-        raise ValidationError(f"{len(table):,} rows, expected {expected:,}")
+        raise ValidationError(
+            f"{len(table):,} rows, expected {expected:,} "
+            f"({len(spec):,} nodes x {len(site_classes)} classes"
+            + (f" less {len(refused_keys)} refusal(s)" if refused_keys else "")
+            + f"); classes {' '.join(site_classes)}"
+        )
     less = f", less {len(refused_keys)} declared refusal(s)" if refused_keys else ""
-    ok(f"{len(table):,} rows = {len(spec):,} nodes x {len(SITE_CLASSES)} classes{less}")
+    ok(f"{len(table):,} rows = {len(spec):,} nodes x {len(site_classes)} classes{less}")
+
+    stored = sorted(table["site_class"].unique())
+    if stored != sorted(site_classes):
+        raise ValidationError(
+            f"database holds classes {stored}, manifest declares {sorted(site_classes)}"
+        )
+    missing_now = [c for c in SITE_CLASSES if c not in site_classes]
+    if missing_now:
+        print(
+            f"  NOTE  built before site class(es) {' '.join(missing_now)} were "
+            f"added to the default set; rebuild to cover them"
+        )
 
     duplicates = table.duplicated(subset=["lat", "lon", "site_class"]).sum()
     if duplicates:
@@ -170,7 +209,7 @@ def check_database(table: pd.DataFrame, spec, refused=()) -> None:
     fully_refused = {
         node
         for node in expected_nodes
-        if all((*node, site_class) in refused_keys for site_class in SITE_CLASSES)
+        if all((*node, site_class) in refused_keys for site_class in site_classes)
     }
     missing = expected_nodes - actual_nodes - fully_refused
     extra = actual_nodes - expected_nodes
@@ -271,6 +310,11 @@ def check_manifest(manifest: dict, table: pd.DataFrame, spec) -> None:
     ok(f"built by calculator {manifest['calculator_version']} (current)")
 
     for site_class, vs30 in manifest["site_classes"].items():
+        if site_class not in DEFAULT_SITE_CLASSES:
+            raise ValidationError(
+                f"built with site class {site_class}, which the code no "
+                f"longer defines; rebuild before trusting it"
+            )
         if DEFAULT_SITE_CLASSES[site_class] != vs30:
             raise ValidationError(
                 f"class {site_class} built at vs30 {vs30}, "
@@ -322,7 +366,7 @@ def report(differences: pd.DataFrame, label: str) -> None:
         )
 
 
-def check_golden(table: pd.DataFrame, spec) -> None:
+def check_golden(table: pd.DataFrame, spec, site_classes=None) -> None:
     """Recomputed sites must match both the references and the database."""
     section("4. Validation sites (exact grid nodes)")
     sites = golden_sites(spec)
@@ -330,7 +374,9 @@ def check_golden(table: pd.DataFrame, spec) -> None:
         raise ValidationError("no reference sites land on grid nodes; nothing to check")
     print(f"  {len(sites)} site(s): {', '.join(sites['name'])}")
 
-    rebuilt = rows_from_cache(CACHE_DIR, sites, SITE_CLASSES, VERSION)
+    rebuilt = rows_from_cache(
+        CACHE_DIR, sites, list(site_classes or SITE_CLASSES), VERSION
+    )
     named = rebuilt.merge(sites[["name", "lat", "lon"]], on=["lat", "lon"], how="left")
 
     # Joined on name and class, never on the reference CSV's set-local id.
@@ -431,9 +477,10 @@ def main(argv=None) -> int:
         table = load_grid(csv_path)
         manifest = load_manifest(manifest_path)
 
-        check_database(table, spec, manifest.get("refused", []))
+        site_classes = declared_classes(manifest)
+        check_database(table, spec, manifest.get("refused", []), site_classes)
         check_manifest(manifest, table, spec)
-        check_golden(table, spec)
+        check_golden(table, spec, site_classes)
         if args.network:
             random.seed(args.seed)
             check_live(

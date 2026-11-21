@@ -314,3 +314,64 @@ def test_a_changed_coastline_file_is_caught(database, manifest):
     }
     with pytest.raises(validator.ValidationError, match="no longer clip"):
         validator.check_manifest(built, database, spec)
+
+
+# --- a database built with fewer site classes than the code now defaults to ---
+#
+# This is the case that got past the suite on 2026-11-20. DEFAULT_SITE_CLASSES
+# grew from four classes to six, and the validator computed its expected row
+# count from that set, so it demanded six classes of a database built with
+# four and failed a perfectly sound grid. A database is a record of what was
+# built; the code's current default has no authority over it.
+
+
+def _fewer_classes(database):
+    """``(subset of the database, its own manifest, the classes it covers)``."""
+    kept = SITE_CLASSES[:-2]
+    assert len(kept) >= 1 and len(kept) < len(SITE_CLASSES)
+    subset = database[database["site_class"].isin(kept)].reset_index(drop=True)
+    return subset, build_manifest(SPEC, kept, VERSION, subset, built_at="now"), kept
+
+
+def test_a_database_with_fewer_classes_passes_against_its_own_manifest(database):
+    """Checked against what it declares, a narrower database is still sound."""
+    subset, subset_manifest, kept = _fewer_classes(database)
+
+    assert validator.declared_classes(subset_manifest) == kept
+    # The call the bug was in: no exception, and the row count adds up.
+    validator.check_database(
+        subset, SPEC, [], validator.declared_classes(subset_manifest)
+    )
+    assert len(subset) == len(SPEC) * len(kept)
+
+
+def test_the_code_default_does_not_decide_what_a_database_must_hold(database):
+    """Checked against the current default set instead, it would fail.
+
+    Spelled out so the regression is visible: this is exactly what the
+    validator used to do, and it is why the fix is to read the manifest.
+    """
+    subset, _subset_manifest, _kept = _fewer_classes(database)
+
+    with pytest.raises(validator.ValidationError, match="rows, expected"):
+        validator.check_database(subset, SPEC, [], SITE_CLASSES)
+
+
+def test_a_database_that_contradicts_its_manifest_is_caught(database):
+    """Right number of rows, wrong classes in them: still a failure."""
+    subset, _subset_manifest, kept = _fewer_classes(database)
+    # Relabel one class as another the manifest does not declare. The row
+    # count still matches, so only comparing the class sets catches this.
+    mislabelled = subset.copy()
+    mislabelled.loc[mislabelled["site_class"] == kept[0], "site_class"] = SITE_CLASSES[
+        -1
+    ]
+
+    with pytest.raises(validator.ValidationError, match="manifest declares"):
+        validator.check_database(mislabelled, SPEC, [], kept)
+
+
+def test_declared_classes_falls_back_for_a_manifest_without_them():
+    """An old manifest that predates the field gets the code's default set."""
+    assert validator.declared_classes({}) == SITE_CLASSES
+    assert validator.declared_classes(None) == SITE_CLASSES
