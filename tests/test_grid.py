@@ -16,6 +16,7 @@ Nothing here touches the network.
 """
 
 import json
+import math
 import tempfile
 from pathlib import Path
 
@@ -28,6 +29,7 @@ from frer.grid import (
     BAY_AREA,
     COORD_DECIMALS,
     GRID_COLUMNS,
+    GRID_SITE_CLASSES,
     INTERPOLATION_TOLERANCE,
     RATIO_COLUMNS,
     VALUE_COLUMNS,
@@ -47,7 +49,6 @@ from frer.grid import (
     write_grid,
     write_manifest,
 )
-from frer.params import DEFAULT_SITE_CLASSES
 from frer.single import SDS_COLUMN, rename_legacy_spectral_columns
 from scripts.build_grid import refused_rows
 
@@ -58,7 +59,7 @@ SITES_CSV = REPO_ROOT / "sites.csv"
 
 VERSION = "ASCE 7-28"
 NSHM = "2023"
-SITE_CLASSES = list(DEFAULT_SITE_CLASSES)
+SITE_CLASSES = list(GRID_SITE_CLASSES)
 RTOL = 0.02  # the benchmark tolerance
 
 # One cached entry, used as a canned hazard response so a build can be
@@ -77,12 +78,12 @@ def test_bay_area_grid_has_the_expected_nodes():
     for why -- so len() is the full product.
     """
     assert BAY_AREA.step == 0.025
-    assert len(BAY_AREA.lats) == 35
-    assert len(BAY_AREA.lons) == 29
-    assert len(BAY_AREA) == 35 * 29 == 1015
+    assert len(BAY_AREA.lats) == 39
+    assert len(BAY_AREA.lons) == 34
+    assert len(BAY_AREA) == 39 * 34 == 1326
 
     nodes = BAY_AREA.nodes()
-    assert len(nodes) == 1015
+    assert len(nodes) == 1326
     assert nodes.iloc[0].tolist() == [BAY_AREA.lat_min, BAY_AREA.lon_min]
     assert nodes.iloc[-1].tolist() == [BAY_AREA.lat_max, BAY_AREA.lon_max]
 
@@ -322,7 +323,7 @@ def test_load_grid_rejects_a_file_missing_columns(tmp_path):
 def test_manifest_records_what_the_database_was_built_from(tmp_path):
     table = sample_table()
     manifest = build_manifest(BAY_AREA, SITE_CLASSES, VERSION, table, built_at="now")
-    assert manifest["grid"]["nodes"] == 1015
+    assert manifest["grid"]["nodes"] == 1326
     assert manifest["version"] == VERSION
     assert manifest["nshm"] == 2023
     assert manifest["rows"] == len(table)
@@ -599,7 +600,7 @@ def test_manifest_declares_nothing_when_a_build_is_complete(
 
 # --- the coastline ----------------------------------------------------------
 #
-# 262 of the grid's 1,015 nodes are in water. They are calculated anyway, and
+# 295 of the grid's 1,326 nodes are in water. They are calculated anyway, and
 # the coastline's job is not to skip them but to say which cells a finished map
 # shades. Interpolating a surface from land nodes alone leaves it stopping up
 # to 1.36 miles short of the shore, because a cell the coastline passes through
@@ -613,18 +614,34 @@ def test_manifest_declares_nothing_when_a_build_is_complete(
 def test_the_old_coarse_nodes_are_still_nodes():
     """Halving the step must not strand values already pulled at 0.05 deg.
 
-    0.05 is exactly twice 0.025 and the bounds are multiples of both, so every
-    node of the coarser grid survives. That is what makes a refinement additive
-    rather than a re-pull.
+    0.05 is exactly twice 0.025, so every 0.05 node lying inside this grid is
+    also one of its nodes. That is what makes a refinement additive rather
+    than a re-pull, and it is why the build ledger from the coarser era is
+    still usable.
+
+    The coarse rectangle is snapped inward to multiples of 0.05 rather than
+    reusing this grid's own bounds. A bound only has to be a multiple of the
+    grid's own step: lon_max is -121.725, which is a 0.025 line and not a 0.05
+    one, because that is the enclosing graticule line for the south-east
+    corner the grid has to reach. That makes the outermost column unreachable
+    from the coarse lattice, which is fine -- there was never a 0.05 node
+    there to strand.
     """
     nodes = {
         (round(row.lat, 4), round(row.lon, 4)) for row in BAY_AREA.nodes().itertuples()
     }
+
+    def snap(value, inward):
+        """``value`` moved to the nearest 0.05 line at or inside the grid."""
+        steps = value / 0.05
+        steps = math.ceil(steps) if inward > 0 else math.floor(steps)
+        return round(steps * 0.05, COORD_DECIMALS)
+
     coarse = GridSpec(
-        lat_min=BAY_AREA.lat_min,
-        lat_max=BAY_AREA.lat_max,
-        lon_min=BAY_AREA.lon_min,
-        lon_max=BAY_AREA.lon_max,
+        lat_min=snap(BAY_AREA.lat_min, +1),
+        lat_max=snap(BAY_AREA.lat_max, -1),
+        lon_min=snap(BAY_AREA.lon_min, +1),
+        lon_max=snap(BAY_AREA.lon_max, -1),
         step=0.05,
         name="coarse",
         coastline=BAY_AREA.coastline,
@@ -648,7 +665,7 @@ def test_the_coastline_does_not_remove_any_node():
         name="no_coastline",
     )
     assert BAY_AREA.coastline == landmask.DEFAULT_MASK
-    assert len(BAY_AREA) == len(without) == 1015
+    assert len(BAY_AREA) == len(without) == 1326
     assert BAY_AREA.nodes().equals(without.nodes())
 
 
@@ -659,8 +676,8 @@ def test_the_documented_land_and_water_split():
         landmask.is_land(float(row.lon), float(row.lat), BAY_AREA.coastline)
         for row in nodes.itertuples()
     )
-    assert land == 753
-    assert len(nodes) - land == 262
+    assert land == 1031
+    assert len(nodes) - land == 295
 
 
 def test_every_water_node_supports_a_land_cell():
@@ -686,7 +703,7 @@ def test_every_water_node_supports_a_land_cell():
         ]
         if not any(n in land for n in ring):
             far.append((lat, lon))
-    assert len(far) <= 100, f"{len(far)} water nodes are not adjacent to land"
+    assert len(far) <= 115, f"{len(far)} water nodes are not adjacent to land"
 
 
 def test_every_validation_site_is_on_land_and_on_a_node():

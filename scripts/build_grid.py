@@ -31,6 +31,7 @@ import pandas as pd
 from frer.grid import (
     BAY_AREA,
     COORD_DECIMALS,
+    GRID_SITE_CLASSES,
     VALUE_COLUMNS,
     build_grid,
     build_manifest,
@@ -42,20 +43,19 @@ from frer.grid import (
     write_grid,
     write_manifest,
 )
-from frer.params import DEFAULT_SITE_CLASSES
 from frer.single import rename_legacy_spectral_columns
-from frer.sites import load_sites
+from frer.sites import SITE_SET, load_sites
 from frer.usgs_api import PAUSE_RANGE
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SITES_CSV = REPO_ROOT / "sites.csv"
 FROZEN_CACHE = REPO_ROOT / "tests" / "usgs_cache"
-REFERENCE_SET = "usgs_160"
+REFERENCE_SET = SITE_SET
 DATA_DIR = REPO_ROOT / "data" / "grid"
 WORK_DIR = REPO_ROOT / "results" / "grid_cache"
 
 VERSION = "ASCE 7-28"
-SITE_CLASSES = list(DEFAULT_SITE_CLASSES)
+SITE_CLASSES = list(GRID_SITE_CLASSES)
 
 # The benchmark's tolerance (see tests/test_single.py). The dry run should come
 # in far under it -- it recomputes from the same cache the references were made
@@ -78,7 +78,7 @@ def validation_sites(spec) -> pd.DataFrame:
     Only exact nodes are useful here: a site between nodes would fold
     interpolation error into a comparison meant to isolate the arithmetic.
     """
-    sites = load_sites(SITES_CSV, REFERENCE_SET)
+    sites = load_sites(SITES_CSV)
     inside = sites[
         sites["lat"].between(spec.lat_min, spec.lat_max)
         & sites["lon"].between(spec.lon_min, spec.lon_max)

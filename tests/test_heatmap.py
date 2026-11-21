@@ -35,6 +35,28 @@ def manifest():
     return load_manifest(GRID_JSON)
 
 
+def extent_of(table) -> tuple[float, float, float, float]:
+    """``(lon_min, lat_min, lon_max, lat_max)`` of the rows themselves.
+
+    The committed database and frer.grid.BAY_AREA agree only between a spec
+    change and the rebuild that follows it. A test that renders the database
+    and then asks BAY_AREA what it should look like is really asserting that
+    no rebuild is pending, which is not what any of these tests are about.
+    """
+    return (
+        float(table["lon"].min()),
+        float(table["lat"].min()),
+        float(table["lon"].max()),
+        float(table["lat"].max()),
+    )
+
+
+def expected_land_nodes(table) -> int:
+    """How many of a table's distinct nodes the coastline keeps."""
+    nodes = table[["lat", "lon"]].drop_duplicates()
+    return int(heatmap.on_land(nodes["lon"], nodes["lat"], BAY_AREA.coastline).sum())
+
+
 def png_size(data: bytes) -> tuple[int, int]:
     """Width and height from a PNG's IHDR, without decoding the image."""
     assert data[:8] == b"\x89PNG\r\n\x1a\n"
@@ -60,7 +82,7 @@ def test_the_fast_land_test_agrees_with_the_reference_on_every_grid_node():
         ]
     )
     assert (fast == slow).all()
-    assert int(fast.sum()) == 753
+    assert int(fast.sum()) == 1031
 
 
 def test_the_fast_land_test_agrees_off_the_graticule_too():
@@ -124,14 +146,18 @@ def test_a_hole_in_the_rectangle_is_refused(table):
 def test_the_coastline_cuts_the_image_and_leaves_most_of_it(table):
     overlay = heatmap.render(table, "D", "sds")
     width, height = png_size(overlay.png)
+    lon_min, lat_min, lon_max, lat_max = extent_of(table)
     alpha = heatmap.land_fraction(
-        np.linspace(BAY_AREA.lon_min, BAY_AREA.lon_max, width),
-        np.linspace(BAY_AREA.lat_min, BAY_AREA.lat_max, height),
+        np.linspace(lon_min, lon_max, width),
+        np.linspace(lat_min, lat_max, height),
         BAY_AREA.coastline,
     )
-    # Something is cut, and it is not most of the picture: the trimmed extent
-    # is mostly land, which is why it was trimmed.
-    assert 0.2 < float((alpha == 0).mean()) < 0.6
+    # Something is cut, and it is not most of the picture. The band is wide
+    # because the water fraction is a property of the extent: about 0.35 at
+    # the original wide rectangle, 0.20 once it was trimmed to the built-up
+    # area. What is being asserted is that the coastline is applied at all and
+    # does not eat the map.
+    assert 0.1 < float((alpha == 0).mean()) < 0.6
     assert float((alpha > 0).mean()) > 0.4
 
 
@@ -196,7 +222,7 @@ def test_every_field_renders_and_scales_to_its_own_land_values(table):
     for key, field in heatmap.FIELDS.items():
         overlay = heatmap.render(table, "D", key)
         assert overlay.vmin < overlay.vmax, key
-        assert overlay.land_nodes == 753, key
+        assert overlay.land_nodes == expected_land_nodes(table), key
         assert overlay.field is field
         if field.is_ratio:
             # FREr is below DE everywhere in the committed references; a ratio
@@ -224,10 +250,11 @@ def test_the_image_covers_the_grid_and_its_bounds_are_pixel_edges(table):
     overlay = heatmap.render(table, "D", "sds")
     west, south, east, north = overlay.bounds
     half = 0.5 / heatmap.PIXELS_PER_DEGREE
-    assert west == pytest.approx(BAY_AREA.lon_min - half)
-    assert south == pytest.approx(BAY_AREA.lat_min - half)
-    assert east == pytest.approx(BAY_AREA.lon_max + half)
-    assert north == pytest.approx(BAY_AREA.lat_max + half)
+    lon_min, lat_min, lon_max, lat_max = extent_of(table)
+    assert west == pytest.approx(lon_min - half)
+    assert south == pytest.approx(lat_min - half)
+    assert east == pytest.approx(lon_max + half)
+    assert north == pytest.approx(lat_max + half)
 
 
 def test_the_image_is_north_up(table):

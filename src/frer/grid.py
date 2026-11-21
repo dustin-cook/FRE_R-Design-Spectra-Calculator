@@ -158,35 +158,57 @@ class GridSpec:
         }
 
 
-# The built-up core of the San Francisco Bay Area, at half the spacing the grid
-# first used. Its bounds are multiples of 0.025 and it contains six usgs_160
-# sites whose committed cache and reference values make them exact-node
-# validation points.
+# Site classes the gridded database carries.
 #
-# The extent was trimmed in from the nine-county rectangle (37.10-38.40,
-# -122.80 to -121.70) because most of what it gained was ocean and empty hill
-# country, and the spacing was halved because 0.05 deg was measurably too
-# coarse: interpolating between nodes departed from the service by about 2% at
-# the median and 8.2% at worst, against the 2% the rest of the project treats as
-# agreement. Measured on the two worst cells, halving the step cut that by 2.8x.
-# Trimming paid for the refinement -- 4x the areal resolution for 1.45x the
-# calls.
+# Deliberately not DEFAULT_SITE_CLASSES, which the frozen cache uses and which
+# grew to six classes on 2026-11-20 when that cache stopped being pulled and
+# started being built from a data release. A release node costs disk; a grid
+# node costs an API call, and at 0.025 degrees there are thousands of them, so
+# CD and DE would be half again as many hours of pulling for two more soil
+# profiles. The grid declares what it holds in its manifest and
+# scripts/validate_grid.py checks it against that, so the two lists are free
+# to differ.
+GRID_SITE_CLASSES = ["BC", "C", "D", "E"]
+
+# The built-up San Francisco Bay Area, from Santa Rosa down through the Santa
+# Clara Valley to Gilroy, at half the spacing the grid first used. Its bounds
+# are multiples of 0.025 and it contains the usgs_160 sites whose committed
+# cache and reference values make them exact-node validation points.
 #
-# Note that every node of the old 0.05 grid is still a node here, so values
-# already pulled at the coarser spacing remain usable.
+# The spacing was halved from 0.05 because that was measurably too coarse:
+# interpolating between nodes departed from the service by about 2% at the
+# median and 8.2% at worst, against the 2% the rest of the project treats as
+# agreement. Measured on the two worst cells, halving the step cut that by
+# 2.8x. Every node of the old 0.05 grid is still a node here.
+#
+# The extent was first trimmed in from the nine-county rectangle
+# (37.10-38.40, -122.80 to -121.70) because most of what that gained was ocean
+# and empty hill country. It was extended south and east on 2026-11-20 to take
+# in the San Jose metropolitan area, as far as 37.2143, -121.7308 -- the
+# south-east corner of the area these values are needed for. The bounds are
+# the enclosing 0.025 graticule lines, so that corner has four surrounding
+# nodes to interpolate from. 1,015 nodes became 1,326.
+#
+# Reaching Gilroy (37.01, -121.57) instead would be 2,107 nodes and about 22
+# more hours of pulling, a third of it for open Pacific beyond Monterey Bay
+# that no map draws.
+#
+# The eastern bound cannot pass -121.40 without re-vendoring the coastline
+# (scripts/vendor_landmask.py); the bay_area_land mask stops there, and a node
+# outside it has no land/water answer for the map to clip on.
 BAY_AREA = GridSpec(
-    lat_min=37.30,
+    lat_min=37.200,
     lat_max=38.15,
     lon_min=-122.55,
-    lon_max=-121.85,
+    lon_max=-121.725,
     step=0.025,
     name="bay_area",
-    # Every node in the rectangle is calculated, water included. 753 of the
-    # 1,015 are on land; the other 262 exist so that a map can be interpolated
-    # out to the shoreline instead of stopping up to 1.36 miles short of it,
-    # and are clipped away when it is drawn. Measured across four coastal
-    # nodes, hazard steps 6.3% across the shore against 9.3% inland, so there
-    # is no discontinuity to interpolate over.
+    # Every node in the rectangle is calculated, water included. The ones at
+    # sea exist so that a map can be interpolated out to the shoreline instead
+    # of stopping up to 1.36 miles short of it, and are clipped away when it is
+    # drawn. Measured across four coastal nodes, hazard steps 6.3% across the
+    # shore against 9.3% inland, so there is no discontinuity to interpolate
+    # over.
     coastline=landmask.DEFAULT_MASK,
 )
 
