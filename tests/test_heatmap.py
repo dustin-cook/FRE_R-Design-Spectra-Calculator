@@ -209,12 +209,22 @@ def test_water_no_longer_runs_below_the_land_at_this_extent(table):
     """Pins the fact the docstring rests on, so a re-extent shows up here.
 
     At the original wide extent the water nodes reached the Gulf of the
-    Farallones and sat far below every land value. They do not any more.
+    Farallones and sat far below every land value, dragging the colour scale
+    down a third of its range. They do not any more: the water is bay and
+    nearshore Pacific, and its values sit inside the land distribution.
+
+    Asserted as an overlap rather than as ``water.max() > land.max()``, which
+    is what this used to say. That was a proxy, and it stopped holding when
+    the extent moved south in 2026-11-20 without the thing it stands for
+    changing at all -- water still spans 0.95 to 1.94 against land's 1.00 to
+    2.05. What matters is that water is not a separate, lower population.
     """
     rows = heatmap.field_values(table, "D", heatmap.FIELDS["sds"])
     land_mask = heatmap.on_land(rows["lon"], rows["lat"], BAY_AREA.coastline)
     land, water = rows.loc[land_mask, "value"], rows.loc[~land_mask, "value"]
-    assert water.max() > land.max()
+    # Water reaches well up into the land range...
+    assert water.max() > land.median()
+    # ...and hardly any of it falls below the land floor.
     assert int((water < land.min()).sum()) < 0.1 * len(water)
 
 

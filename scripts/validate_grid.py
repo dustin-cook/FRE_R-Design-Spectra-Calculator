@@ -4,8 +4,14 @@ Run this after a build, and any time you want to satisfy yourself the database
 still means what it claims. It exits non-zero on the first failing check, so it
 is usable from a shell or a hook.
 
-    python scripts/validate_grid.py --grid seattle            # offline
-    python scripts/validate_grid.py --grid seattle --network  # + a live sample
+    python scripts/validate_grid.py                  # every grid, offline
+    python scripts/validate_grid.py --grid seattle   # just one
+    python scripts/validate_grid.py --network        # + a live sample each
+
+Every registered grid is checked by default; --grid narrows it. A grid that
+has not been built yet is skipped when sweeping and is a failure only when
+named, because "validate this one" and "validate whatever exists" are
+different requests.
 
 It checks five things:
 
@@ -446,40 +452,49 @@ def check_live(
     )
 
 
-def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(
-        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
-    )
-    ap.add_argument(
-        "--network", action="store_true", help="also re-pull a sample of nodes"
-    )
-    ap.add_argument(
-        "--nodes", type=int, default=SPOT_CHECK_NODES, help="how many to re-pull"
-    )
-    ap.add_argument("--seed", type=int, help="make the sample reproducible")
-    ap.add_argument(
-        "--grid",
-        choices=sorted(GRIDS),
-        default="bay_area",
-        help="which grid to validate (default: bay_area)",
-    )
-    args = ap.parse_args(argv)
+def shown(path: Path):
+    """``path`` relative to the repository, or absolute if it lies outside.
 
-    spec = GRIDS[args.grid]
-    slug = VERSION.lower().replace(" ", "")
-    csv_path = DATA_DIR / f"{spec.name}_{slug}.csv.gz"
-    manifest_path = DATA_DIR / f"{spec.name}_{slug}.json"
-
-    print(f"Validating {csv_path.relative_to(REPO_ROOT)}")
+    Printing a path is not worth an exception, and ``relative_to`` raises for
+    anything not under the repository -- which a relocated ``DATA_DIR`` is.
+    """
     try:
-        check_cache_untouched()
+        return path.relative_to(REPO_ROOT)
+    except ValueError:
+        return path
 
-        if not csv_path.exists():
-            raise ValidationError(
-                f"{csv_path} does not exist yet. Build it with "
-                "`python scripts/build_grid.py`, or check the cache alone "
-                "with the check above."
-            )
+
+def database_paths(spec) -> tuple[Path, Path]:
+    """``(csv, manifest)`` for one grid."""
+    slug = VERSION.lower().replace(" ", "")
+    return (
+        DATA_DIR / f"{spec.name}_{slug}.csv.gz",
+        DATA_DIR / f"{spec.name}_{slug}.json",
+    )
+
+
+def validate_one(spec, args) -> str:
+    """Run checks 2 to 5 on one grid; return "pass", "fail" or "skip".
+
+    The cache check is not here: it is about the input every grid shares, so
+    repeating it per grid would say the same thing three times and, worse,
+    make a single modified cache file look like three separate problems.
+    """
+    csv_path, manifest_path = database_paths(spec)
+    print(f"\n{'=' * 70}\n{spec.name}: {shown(csv_path)}\n{'=' * 70}")
+
+    if not csv_path.exists():
+        # Not an error when sweeping: a registered grid that has not been
+        # built yet is the normal state of a grid someone has just added, and
+        # failing on it would make this script red for days and so ignored.
+        # Naming it explicitly is different -- see main.
+        print(
+            f"  SKIP  not built yet. `python scripts/build_grid.py "
+            f"--grid {spec.name}` builds it."
+        )
+        return "skip"
+
+    try:
         table = load_grid(csv_path)
         manifest = load_manifest(manifest_path)
 
@@ -497,9 +512,64 @@ def main(argv=None) -> int:
             )
     except ValidationError as error:
         print(f"\n  FAIL  {error}")
+        return "fail"
+    return "pass"
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    ap.add_argument(
+        "--network", action="store_true", help="also re-pull a sample of nodes"
+    )
+    ap.add_argument(
+        "--nodes", type=int, default=SPOT_CHECK_NODES, help="how many to re-pull"
+    )
+    ap.add_argument("--seed", type=int, help="make the sample reproducible")
+    ap.add_argument(
+        "--grid",
+        choices=sorted(GRIDS),
+        nargs="+",
+        default=None,
+        help="which grid(s) to validate (default: every registered grid). A "
+        "grid named here must exist; one reached by the default sweep is "
+        "skipped if it has not been built",
+    )
+    args = ap.parse_args(argv)
+
+    named = args.grid is not None
+    specs = [GRIDS[name] for name in (args.grid or sorted(GRIDS))]
+
+    # Checked once, for all of them.
+    print("Validating the committed input cache")
+    try:
+        check_cache_untouched()
+    except ValidationError as error:
+        print(f"\n  FAIL  {error}")
         print("\nValidation failed.")
         return 1
 
+    results = {spec.name: validate_one(spec, args) for spec in specs}
+
+    print(f"\n{'=' * 70}")
+    for name, outcome in results.items():
+        print(f"  {outcome.upper():7s} {name}")
+    failed = [n for n, outcome in results.items() if outcome == "fail"]
+    absent = [n for n, outcome in results.items() if outcome == "skip"]
+
+    # A grid asked for by name is expected to be there; one found by sweeping
+    # is not. That is the difference between "validate this" and "validate
+    # whatever exists".
+    if named and absent:
+        print(f"\nValidation failed: {', '.join(absent)} not built.")
+        return 1
+    if failed:
+        print(f"\nValidation failed: {', '.join(failed)}.")
+        return 1
+    if absent:
+        print(f"\nAll built grids passed. Not built yet: {', '.join(absent)}.")
+        return 0
     print("\nAll checks passed.")
     return 0
 

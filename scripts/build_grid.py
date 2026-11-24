@@ -13,10 +13,18 @@ roughly 48 hours. It appends each node to a ledger before making the next call,
 so an interrupted run resumes where it stopped -- re-running the same command
 is all it takes.
 
-    python scripts/build_grid.py --grid seattle --dry-run-from-cache
-    python scripts/build_grid.py --grid seattle        # preflight, then the build
-    python scripts/build_grid.py --grid seattle --resume   # continue an interrupt
+    python scripts/build_grid.py --dry-run-from-cache  # no network; prove it first
+    python scripts/build_grid.py                       # every grid not yet built
+    python scripts/build_grid.py --grid seattle        # just this one
     python scripts/build_grid.py --grid la --limit 20  # a short live sample
+
+By default it works through every grid in the registry, skipping any whose
+database already exists and matches its spec, so one command on a fresh
+machine builds whatever is outstanding and leaves the rest alone. A grid is
+treated as outstanding when its database is missing *or* no longer describes
+the spec it was built from -- an extent that has moved needs rebuilding, and
+silently skipping it because a file happens to exist is how a stale database
+survives.
 
 ``--dry-run-from-cache`` is the one to run first. It rebuilds the validation
 sites from the committed ``tests/usgs_cache`` and compares against the
@@ -37,6 +45,7 @@ from frer.grid import (
     VALUE_COLUMNS,
     build_grid,
     build_manifest,
+    load_manifest,
     preflight,
     relative_differences,
     rows_from_cache,
@@ -164,6 +173,66 @@ def dry_run(spec) -> int:
     return 0 if report(relative_differences(named, expected)) else 1
 
 
+def database_paths(spec) -> tuple[Path, Path]:
+    """``(csv, manifest)`` for one grid."""
+    slug = VERSION.lower().replace(" ", "")
+    return (
+        DATA_DIR / f"{spec.name}_{slug}.csv.gz",
+        DATA_DIR / f"{spec.name}_{slug}.json",
+    )
+
+
+def already_built(spec) -> str | None:
+    """Why ``spec`` needs no build, or None if it does.
+
+    "Built" is not merely "a file is there". A database records the spec that
+    produced it, and a spec that has since moved -- a wider extent, a finer
+    step, another site class -- leaves a file that exists and is wrong. Such a
+    grid is outstanding, because the alternative is that editing a GridSpec
+    silently has no effect until someone deletes a file by hand.
+    """
+    csv_path, manifest_path = database_paths(spec)
+    if not (csv_path.exists() and manifest_path.exists()):
+        return None
+    try:
+        manifest = load_manifest(manifest_path)
+    except (OSError, ValueError):
+        return None
+
+    grid = manifest.get("grid") or {}
+    moved = [
+        field
+        for field, want in (
+            ("lat_min", spec.lat_min),
+            ("lat_max", spec.lat_max),
+            ("lon_min", spec.lon_min),
+            ("lon_max", spec.lon_max),
+            ("step", spec.step),
+            ("nodes", len(spec)),
+        )
+        if grid.get(field) != want
+    ]
+    if moved:
+        print(
+            f"  the stored database was built from a different spec "
+            f"({', '.join(moved)} differ); rebuilding"
+        )
+        return None
+
+    classes = sorted(manifest.get("site_classes") or {})
+    if classes != sorted(SITE_CLASSES):
+        print(
+            f"  the stored database holds classes {classes}, the code builds "
+            f"{sorted(SITE_CLASSES)}; rebuilding"
+        )
+        return None
+
+    return (
+        f"already built: {manifest.get('rows', '?')} rows, "
+        f"{len(spec):,} nodes, built {manifest.get('built_at', 'unknown')}"
+    )
+
+
 def run_build(spec, args) -> int:
     """Preflight, then calculate every node, then write the database."""
     result = None
@@ -270,6 +339,23 @@ def run_build(spec, args) -> int:
     return 0
 
 
+def with_step(spec, args):
+    """``spec``, or a copy at the overridden --step."""
+    if args.step is None:
+        return spec
+    return type(spec)(
+        lat_min=spec.lat_min,
+        lat_max=spec.lat_max,
+        lon_min=spec.lon_min,
+        lon_max=spec.lon_max,
+        step=args.step,
+        name=spec.name,
+        # Carried over deliberately: without it a --step build would record no
+        # coastline and a map could not be clipped to the shore.
+        coastline=spec.coastline,
+    )
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -288,8 +374,16 @@ def main(argv=None) -> int:
     ap.add_argument(
         "--grid",
         choices=sorted(GRIDS),
-        default="bay_area",
-        help="which grid to build (default: bay_area)",
+        nargs="+",
+        default=None,
+        help="which grid(s) to build (default: every grid not already built)",
+    )
+    ap.add_argument(
+        "--rebuild",
+        action="store_true",
+        help="build even a grid whose database is already current. The ledger "
+        "still applies, so this is cheap where a previous run's working "
+        "directory survives and a full re-pull where it does not",
     )
     ap.add_argument("--limit", type=int, help="stop after this many nodes (sampling)")
     ap.add_argument(
@@ -311,34 +405,42 @@ def main(argv=None) -> int:
     )
     args = ap.parse_args(argv)
 
-    chosen = GRIDS[args.grid]
-    spec = (
-        chosen
-        if args.step is None
-        else type(chosen)(
-            lat_min=chosen.lat_min,
-            lat_max=chosen.lat_max,
-            lon_min=chosen.lon_min,
-            lon_max=chosen.lon_max,
-            step=args.step,
-            name=chosen.name,
-            # Carried over deliberately: without it a --step build would record
-            # no coastline and a map could not be clipped to the shore.
-            coastline=chosen.coastline,
-        )
-    )
-    spec.validate()
+    specs = [with_step(GRIDS[name], args) for name in (args.grid or sorted(GRIDS))]
+    for spec in specs:
+        spec.validate()
 
     if args.dry_run_from_cache:
-        return dry_run(spec)
+        return max(dry_run(spec) for spec in specs)
 
-    print(
-        f"{spec.name}: {len(spec):,} nodes x {len(SITE_CLASSES)} classes = "
-        f"{len(spec) * len(SITE_CLASSES):,} calls for {VERSION}"
-    )
-    if not args.resume:
-        print("(--resume continues an interrupted run from the ledger)")
-    return run_build(spec, args)
+    outcomes = {}
+    for spec in specs:
+        print(f"\n{'=' * 70}\n{spec.name}\n{'=' * 70}")
+        built = None if args.rebuild else already_built(spec)
+        if built:
+            print(f"  SKIP  {built}")
+            print("        pass --rebuild to build it anyway.")
+            outcomes[spec.name] = "skip"
+            continue
+        print(
+            f"{len(spec):,} nodes x {len(SITE_CLASSES)} classes = "
+            f"{len(spec) * len(SITE_CLASSES):,} calls for {VERSION}"
+        )
+        if not args.resume:
+            print("(--resume continues an interrupted run from the ledger)")
+        # Each grid stands alone: one that the service refuses should not take
+        # the others down with it, since the point of the sweep is to leave a
+        # machine with as much built as could be.
+        outcomes[spec.name] = "fail" if run_build(spec, args) else "pass"
+
+    if len(outcomes) > 1:
+        print(f"\n{'=' * 70}")
+        for name, outcome in outcomes.items():
+            print(f"  {outcome.upper():5s} {name}")
+    failed = [name for name, outcome in outcomes.items() if outcome == "fail"]
+    if failed:
+        print(f"\nIncomplete: {', '.join(failed)}. Re-run to continue.")
+        return 1
+    return 0
 
 
 if __name__ == "__main__":

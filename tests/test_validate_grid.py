@@ -375,3 +375,63 @@ def test_declared_classes_falls_back_for_a_manifest_without_them():
     """An old manifest that predates the field gets the code's default set."""
     assert validator.declared_classes({}) == SITE_CLASSES
     assert validator.declared_classes(None) == SITE_CLASSES
+
+
+# --- the multi-grid sweep --------------------------------------------------
+#
+# main() grew a loop when a second and third grid were registered, and the
+# choice it encodes is worth pinning: a grid asked for by name must exist,
+# while one merely reached by the default sweep may not have been built yet.
+# Get that backwards and the script is either red for days (and so ignored)
+# or silent about a database that should have been there.
+
+
+def test_naming_an_unbuilt_grid_fails(monkeypatch, capsys, tmp_path):
+    monkeypatch.setattr(validator, "DATA_DIR", tmp_path / "empty")
+    assert validator.main(["--grid", "bay_area"]) == 1
+    out = capsys.readouterr().out
+    assert "not built" in out
+    assert "--grid bay_area" in out, "the hint should name the grid to build"
+
+
+def test_the_default_sweep_tolerates_unbuilt_grids(monkeypatch, capsys, tmp_path):
+    monkeypatch.setattr(validator, "DATA_DIR", tmp_path / "empty")
+    assert validator.main([]) == 0
+    out = capsys.readouterr().out
+    for name in validator.GRIDS:
+        assert name in out, f"the sweep should have reached {name}"
+    assert "Not built yet" in out
+
+
+def test_the_sweep_visits_every_registered_grid(monkeypatch):
+    seen = []
+
+    def spy(spec, args):
+        seen.append(spec.name)
+        return "pass"
+
+    monkeypatch.setattr(validator, "validate_one", spy)
+    monkeypatch.setattr(validator, "check_cache_untouched", lambda: None)
+    assert validator.main([]) == 0
+    assert sorted(seen) == sorted(validator.GRIDS)
+
+
+def test_a_failing_grid_fails_the_sweep(monkeypatch):
+    monkeypatch.setattr(validator, "validate_one", lambda spec, args: "fail")
+    monkeypatch.setattr(validator, "check_cache_untouched", lambda: None)
+    assert validator.main([]) == 1
+
+
+def test_a_modified_cache_fails_before_any_grid_is_read(monkeypatch):
+    """The cache is shared, so it is checked once and first."""
+    reached = []
+
+    def boom():
+        raise validator.ValidationError("cache differs")
+
+    monkeypatch.setattr(validator, "check_cache_untouched", boom)
+    monkeypatch.setattr(
+        validator, "validate_one", lambda spec, args: reached.append(spec.name)
+    )
+    assert validator.main([]) == 1
+    assert reached == [], "no grid should be read when the shared input is suspect"

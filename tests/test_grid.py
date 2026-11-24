@@ -1030,3 +1030,76 @@ def test_the_grids_do_not_overlap():
             b0, b1, b2, b3 = boxes[b]
             overlaps = a0 <= b1 and b0 <= a1 and a2 <= b3 and b2 <= a3
             assert not overlaps, f"{a} and {b} overlap"
+
+
+# --- build_grid's "is it already built?" test ------------------------------
+#
+# The default sweep skips a grid whose database is current, so what counts as
+# current decides whether editing a GridSpec has any effect. If a file merely
+# existing were enough, widening an extent would silently do nothing until
+# someone deleted a file by hand -- which is the failure this guards.
+
+
+def _write_database(tmp_path, spec, monkeypatch, site_classes=None, **overrides):
+    """Put a plausible database and manifest where build_grid looks for them."""
+    import scripts.build_grid as builder
+
+    monkeypatch.setattr(builder, "DATA_DIR", tmp_path)
+    site_classes = site_classes or builder.SITE_CLASSES
+    table = pd.DataFrame(
+        [
+            {
+                "lat": row.lat,
+                "lon": row.lon,
+                "site_class": site_class,
+                SDS_COLUMN: 1.0,
+                "Sd1_RotD100": 0.5,
+                "Sdsfr_RotD50": 0.8,
+                "Sd1fr_RotD50": 0.4,
+            }
+            for row in spec.nodes().itertuples()
+            for site_class in site_classes
+        ]
+    )
+    manifest = build_manifest(spec, site_classes, "ASCE 7-28", table, built_at="now")
+    manifest["grid"].update(overrides)
+    csv_path, manifest_path = builder.database_paths(spec)
+    write_grid(table, csv_path)
+    write_manifest(manifest, manifest_path)
+    return builder
+
+
+def test_a_grid_with_no_database_is_not_built(tmp_path, monkeypatch):
+    import scripts.build_grid as builder
+
+    monkeypatch.setattr(builder, "DATA_DIR", tmp_path)
+    assert builder.already_built(GRIDS["seattle"]) is None
+
+
+def test_a_current_database_counts_as_built(tmp_path, monkeypatch):
+    spec = GridSpec(37.75, 37.80, -122.40, -122.35, 0.05, "sf_tiny")
+    builder = _write_database(tmp_path, spec, monkeypatch)
+    reason = builder.already_built(spec)
+    assert reason and "already built" in reason
+
+
+def test_a_database_from_a_different_extent_is_not_built(tmp_path, monkeypatch):
+    """The case that matters: a file exists, but the spec has moved on."""
+    spec = GridSpec(37.75, 37.80, -122.40, -122.35, 0.05, "sf_tiny")
+    builder = _write_database(tmp_path, spec, monkeypatch, lat_min=37.70, nodes=999)
+    assert builder.already_built(spec) is None
+
+
+def test_a_database_with_other_site_classes_is_not_built(tmp_path, monkeypatch):
+    spec = GridSpec(37.75, 37.80, -122.40, -122.35, 0.05, "sf_tiny")
+    builder = _write_database(tmp_path, spec, monkeypatch, site_classes=["BC", "C"])
+    assert builder.already_built(spec) is None
+
+
+def test_an_unreadable_manifest_is_not_built(tmp_path, monkeypatch):
+    """Rebuilding beats guessing from a manifest that will not parse."""
+    spec = GridSpec(37.75, 37.80, -122.40, -122.35, 0.05, "sf_tiny")
+    builder = _write_database(tmp_path, spec, monkeypatch)
+    _csv, manifest_path = builder.database_paths(spec)
+    manifest_path.write_text("{ not json", encoding="utf-8")
+    assert builder.already_built(spec) is None
