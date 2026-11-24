@@ -1,7 +1,9 @@
 """Build the gridded design-value database (deliberate, like update_fixtures).
 
 Calculates FREr and DE design values on a regular grid and writes
-``data/grid/<grid>_<version>.csv.gz`` plus a manifest. Every node goes through
+``data/grid/<grid>_<version>.csv.gz`` plus a manifest. Which grid is built is
+chosen with ``--grid``, from the registry in :data:`frer.grid.GRIDS`; each one
+carries its own extent and its own vendored coastline. Every node goes through
 the same ``frer.single`` pair the batch workflow and the benchmark use, so this
 adds data to a validated pipeline rather than a second implementation of it.
 
@@ -11,10 +13,10 @@ roughly 48 hours. It appends each node to a ledger before making the next call,
 so an interrupted run resumes where it stopped -- re-running the same command
 is all it takes.
 
-    python scripts/build_grid.py --dry-run-from-cache  # no network; prove it first
-    python scripts/build_grid.py                       # preflight, then the build
-    python scripts/build_grid.py --resume              # continue an interrupted run
-    python scripts/build_grid.py --limit 20            # a short live sample
+    python scripts/build_grid.py --grid seattle --dry-run-from-cache
+    python scripts/build_grid.py --grid seattle        # preflight, then the build
+    python scripts/build_grid.py --grid seattle --resume   # continue an interrupt
+    python scripts/build_grid.py --grid la --limit 20  # a short live sample
 
 ``--dry-run-from-cache`` is the one to run first. It rebuilds the validation
 sites from the committed ``tests/usgs_cache`` and compares against the
@@ -29,9 +31,9 @@ from pathlib import Path
 import pandas as pd
 
 from frer.grid import (
-    BAY_AREA,
     COORD_DECIMALS,
     GRID_SITE_CLASSES,
+    GRIDS,
     VALUE_COLUMNS,
     build_grid,
     build_manifest,
@@ -283,6 +285,12 @@ def main(argv=None) -> int:
         help="no-op; resuming from the ledger is automatic. Kept so that saying "
         "so explicitly is possible, and only silences the reminder",
     )
+    ap.add_argument(
+        "--grid",
+        choices=sorted(GRIDS),
+        default="bay_area",
+        help="which grid to build (default: bay_area)",
+    )
     ap.add_argument("--limit", type=int, help="stop after this many nodes (sampling)")
     ap.add_argument(
         "--no-preflight", action="store_true", help="skip the grid-spacing check"
@@ -303,19 +311,20 @@ def main(argv=None) -> int:
     )
     args = ap.parse_args(argv)
 
+    chosen = GRIDS[args.grid]
     spec = (
-        BAY_AREA
+        chosen
         if args.step is None
-        else type(BAY_AREA)(
-            lat_min=BAY_AREA.lat_min,
-            lat_max=BAY_AREA.lat_max,
-            lon_min=BAY_AREA.lon_min,
-            lon_max=BAY_AREA.lon_max,
+        else type(chosen)(
+            lat_min=chosen.lat_min,
+            lat_max=chosen.lat_max,
+            lon_min=chosen.lon_min,
+            lon_max=chosen.lon_max,
             step=args.step,
-            name=BAY_AREA.name,
+            name=chosen.name,
             # Carried over deliberately: without it a --step build would record
             # no coastline and a map could not be clipped to the shore.
-            coastline=BAY_AREA.coastline,
+            coastline=chosen.coastline,
         )
     )
     spec.validate()

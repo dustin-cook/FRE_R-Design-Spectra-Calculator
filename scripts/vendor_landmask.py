@@ -11,11 +11,18 @@ Source: Natural Earth 1:10m land polygons, public domain. At that scale the
 coastline is good to roughly a kilometre, which is ample against a 0.05-degree
 (~5.5 km) grid.
 
-    python scripts/vendor_landmask.py --download   # fetch, clip and write
-    python scripts/vendor_landmask.py path/to/ne_10m_land.geojson
+    python scripts/vendor_landmask.py --grid seattle --download
+    python scripts/vendor_landmask.py --grid la path/to/ne_10m_land.geojson
 
-The whole Natural Earth file is ~10 MB, nearly all of it irrelevant here, so it
-is clipped to the Bay Area with a margin and only that is committed.
+The whole Natural Earth file is ~10 MB, nearly all of it irrelevant to any one
+grid, so it is clipped to that grid's bounds with a margin
+(frer.grid.mask_clip) and only the clipping is committed. Deriving the box from
+the grid rather than writing it out here is what stops a mask being vendored
+that does not reach its own grid's corners.
+
+Re-vendoring an existing mask changes its bytes and so its sha256, which every
+grid manifest built against it pins. Expect to rebuild those databases, or at
+least to see validation complain; this is not a routine command.
 """
 
 import argparse
@@ -25,18 +32,15 @@ import urllib.request
 from pathlib import Path
 
 from frer import landmask
+from frer.grid import GRIDS, mask_clip
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-OUT = REPO_ROOT / "src" / "frer" / "data" / "bay_area_land.geojson"
+DATA_DIR = REPO_ROOT / "src" / "frer" / "data"
 
 SOURCE_URL = (
     "https://raw.githubusercontent.com/nvkelso/natural-earth-vector/"
     "master/geojson/ne_10m_land.geojson"
 )
-
-# The bay_area grid with a margin, so the mask stays valid if the grid grows a
-# little without needing a re-vendor.
-CLIP = (-123.10, 36.80, -121.40, 38.70)  # west, south, east, north
 
 
 def clip_ring(ring, box):
@@ -89,9 +93,9 @@ def ring_area(ring):
     return abs(total)
 
 
-def build(source: Path) -> dict:
+def build(source: Path, clip: tuple) -> dict:
     data = json.loads(source.read_text(encoding="utf-8"))
-    west, south, east, north = CLIP
+    west, south, east, north = clip
     polygons = []
     for feature in data["features"]:
         geom = feature["geometry"]
@@ -103,12 +107,12 @@ def build(source: Path) -> dict:
             ys = [p[1] for p in part[0]]
             if max(xs) < west or min(xs) > east or max(ys) < south or min(ys) > north:
                 continue
-            exterior = clip_ring(part[0], CLIP)
+            exterior = clip_ring(part[0], clip)
             if len(exterior) < 4 or ring_area(exterior) < 1e-9:
                 continue
             rings = [[[round(x, 6), round(y, 6)] for x, y in exterior]]
             for hole in part[1:]:
-                clipped = clip_ring(hole, CLIP)
+                clipped = clip_ring(hole, clip)
                 if len(clipped) >= 4 and ring_area(clipped) >= 1e-9:
                     rings.append([[round(x, 6), round(y, 6)] for x, y in clipped])
             polygons.append(rings)
@@ -120,8 +124,9 @@ def build(source: Path) -> dict:
             "source_name": "Natural Earth 1:10m land (public domain)",
             "clip": {"west": west, "south": south, "east": east, "north": north},
             "note": (
-                "Clipped to the Bay Area. Valid only inside 'clip'; a point "
-                "outside that box is not classifiable with this file."
+                "Clipped to one grid's extent with a margin. Valid only "
+                "inside 'clip'; a point outside that box is not classifiable "
+                "with this file."
             ),
         },
         "geometry": {"type": "MultiPolygon", "coordinates": polygons},
@@ -132,13 +137,39 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("source", nargs="?", type=Path, help="a local ne_10m_land.geojson")
     ap.add_argument(
+        "--grid",
+        choices=sorted(GRIDS),
+        required=True,
+        help="the grid whose coastline to vendor; the clip box is that grid's "
+        "bounds plus frer.grid.MASK_MARGIN, and the file is named after its "
+        "GridSpec.coastline",
+    )
+    ap.add_argument(
         "--download", action="store_true", help=f"fetch it from {SOURCE_URL}"
+    )
+    ap.add_argument(
+        "--force",
+        action="store_true",
+        help="overwrite a mask that already exists. Its digest will change, "
+        "and every grid manifest pinning it becomes stale",
     )
     args = ap.parse_args(argv)
 
+    spec = GRIDS[args.grid]
+    out = DATA_DIR / f"{spec.coastline}.geojson"
+    clip = mask_clip(spec)
+    if out.exists() and not args.force:
+        print(
+            f"{out.relative_to(REPO_ROOT)} already exists. Re-vendoring changes "
+            f"its sha256 and staleness every manifest that pins it; pass "
+            f"--force if that is what you mean.",
+            file=sys.stderr,
+        )
+        return 1
+
     if args.download:
         print(f"downloading {SOURCE_URL}")
-        source = OUT.parent / "ne_10m_land.download.geojson"
+        source = out.parent / "ne_10m_land.download.geojson"
         source.parent.mkdir(parents=True, exist_ok=True)
         with urllib.request.urlopen(SOURCE_URL, timeout=180) as response:
             source.write_bytes(response.read())
@@ -147,13 +178,13 @@ def main(argv=None) -> int:
     else:
         ap.error("give a local file, or pass --download")
 
-    feature = build(source)
-    OUT.parent.mkdir(parents=True, exist_ok=True)
+    feature = build(source, clip)
+    out.parent.mkdir(parents=True, exist_ok=True)
     # newline="" so the trailing newline stays LF on Windows too. In text mode
     # it becomes CRLF, the file then hashes differently from the blob git
     # stores, and the digest recorded in a manifest stops reproducing on any
     # other platform -- which is exactly what happened once.
-    OUT.write_text(
+    out.write_text(
         json.dumps(feature, separators=(",", ":"), sort_keys=True) + "\n",
         encoding="utf-8",
         newline="",
@@ -163,12 +194,12 @@ def main(argv=None) -> int:
 
     # Through landmask so the printed value is the one a manifest will carry,
     # rather than a second definition that can drift from it.
-    digest = landmask.digest(OUT.stem)
+    digest = landmask.digest(out.stem)
     polygons = feature["geometry"]["coordinates"]
     vertices = sum(len(ring) for poly in polygons for ring in poly)
-    print(f"wrote {OUT.relative_to(REPO_ROOT)}")
+    print(f"wrote {out.relative_to(REPO_ROOT)}  (grid {spec.name}, clip {clip})")
     print(f"  {len(polygons)} polygon(s), {vertices:,} vertices")
-    print(f"  {OUT.stat().st_size / 1024:.0f} kB")
+    print(f"  {out.stat().st_size / 1024:.0f} kB")
     print(f"  sha256 {digest}")
     return 0
 

@@ -212,6 +212,61 @@ BAY_AREA = GridSpec(
     coastline=landmask.DEFAULT_MASK,
 )
 
+# The Seattle metropolitan area: Everett down past Tacoma to Olympia, east to
+# the Cascade foothills, and west across Puget Sound to the Kitsap peninsula.
+# Four fifths of its nodes are on land, which is unusually good for a coastal
+# rectangle -- Puget Sound is narrow and the sound's water is interpolation
+# support for both shores.
+#
+# The eastern bound stops at -121.85, which leaves North Bend (-121.786) just
+# outside. Four more columns would take it in for about five more hours.
+SEATTLE = GridSpec(
+    lat_min=47.000,
+    lat_max=48.050,
+    lon_min=-122.950,
+    lon_max=-121.850,
+    step=0.025,
+    name="seattle",
+    coastline="seattle_land",
+)
+
+# The Los Angeles basin and the valleys around it: Santa Clarita and Thousand
+# Oaks in the north-west, east to Pomona, south to Irvine. San Clemente is
+# outside it; reaching that far south would have added 650 nodes, two thirds of
+# them open Pacific.
+LOS_ANGELES = GridSpec(
+    lat_min=33.600,
+    lat_max=34.450,
+    lon_min=-118.850,
+    lon_max=-117.650,
+    step=0.025,
+    name="la",
+    coastline="la_land",
+)
+
+# Every grid this project knows how to build, by the name the scripts take.
+# A grid is registered here rather than selected by a flag's worth of bounds,
+# so that what was built is a named, reviewable thing: the manifest records the
+# name, and scripts/validate_grid.py can check a database against the same spec
+# that produced it.
+GRIDS = {spec.name: spec for spec in (BAY_AREA, SEATTLE, LOS_ANGELES)}
+
+# How much margin a vendored coastline carries beyond its grid, in degrees.
+# The mask cannot classify a point outside its clip box -- it raises rather
+# than guessing -- so the box is derived from the grid's own bounds plus this,
+# and a grid that grows by less than this does not need re-vendoring.
+MASK_MARGIN = 0.5
+
+
+def mask_clip(spec: GridSpec, margin: float = MASK_MARGIN) -> tuple:
+    """``(west, south, east, north)`` a grid's coastline must cover."""
+    return (
+        round(spec.lon_min - margin, COORD_DECIMALS),
+        round(spec.lat_min - margin, COORD_DECIMALS),
+        round(spec.lon_max + margin, COORD_DECIMALS),
+        round(spec.lat_max + margin, COORD_DECIMALS),
+    )
+
 
 def guard_not_in_tests(path: Path, what: str) -> Path:
     """Refuse a path inside ``tests/``; that tree is committed input.

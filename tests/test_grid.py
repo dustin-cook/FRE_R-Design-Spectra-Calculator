@@ -30,6 +30,7 @@ from frer.grid import (
     COORD_DECIMALS,
     GRID_COLUMNS,
     GRID_SITE_CLASSES,
+    GRIDS,
     INTERPOLATION_TOLERANCE,
     RATIO_COLUMNS,
     VALUE_COLUMNS,
@@ -40,6 +41,7 @@ from frer.grid import (
     build_manifest,
     guard_not_in_tests,
     load_grid,
+    mask_clip,
     node_values,
     preflight,
     read_ledger,
@@ -50,6 +52,7 @@ from frer.grid import (
     write_manifest,
 )
 from frer.single import SDS_COLUMN, rename_legacy_spectral_columns
+from frer.sites import load_sites
 from scripts.build_grid import refused_rows
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -956,3 +959,74 @@ def test_the_old_snapping_criterion_no_longer_decides(tiny_grid):
     assert result["midpoint_vs_node"] > 1e-9  # the old rule would have failed it
     assert result["midpoint_vs_neighbour"] > 1e-9
     assert result["adequate"] is True  # the new one does not
+
+
+# --- the grid registry -----------------------------------------------------
+#
+# Three grids share one builder and one validator, so the things that can go
+# wrong when a fourth is added are worth pinning: a spec whose bounds do not
+# sit on its own step, a coastline that does not reach its grid's corners, and
+# a grid with no validation site on an exact node, which cannot be checked
+# against anything at all.
+
+
+def test_every_registered_grid_is_valid():
+    for name, spec in GRIDS.items():
+        assert spec.name == name, f"{name} is registered under another name"
+        spec.validate()  # bounds on the step, inside the NSHM models
+
+
+def test_every_grid_has_a_coastline_that_covers_it():
+    """A mask cannot classify a point outside its clip box; it raises.
+
+    So a grid whose mask stops short of its own corners fails only once the
+    build reaches that corner -- hours in. This is the cheap version of that
+    discovery.
+    """
+    for name, spec in GRIDS.items():
+        assert spec.coastline, f"{name} has no coastline"
+        box = landmask.clip_box(spec.coastline)
+        assert box["south"] <= spec.lat_min, name
+        assert spec.lat_max <= box["north"], name
+        assert box["west"] <= spec.lon_min, name
+        assert spec.lon_max <= box["east"], name
+        # And the corners really are classifiable, not merely inside the box.
+        for lat in (spec.lat_min, spec.lat_max):
+            for lon in (spec.lon_min, spec.lon_max):
+                assert isinstance(landmask.is_land(lon, lat, spec.coastline), bool)
+
+
+def test_mask_clip_leaves_a_margin_around_every_grid():
+    for name, spec in GRIDS.items():
+        west, south, east, north = mask_clip(spec)
+        assert west < spec.lon_min and east > spec.lon_max, name
+        assert south < spec.lat_min and north > spec.lat_max, name
+
+
+def test_every_grid_has_validation_sites_on_exact_nodes():
+    """A grid with no reference site on a node cannot be validated."""
+    sites = load_sites(SITES_CSV)
+    for name, spec in GRIDS.items():
+        lats, lons = set(spec.lats), set(spec.lons)
+        on_node = [
+            row.name
+            for row in sites.itertuples()
+            if any(abs(row.lat - v) < 1e-9 for v in lats)
+            and any(abs(row.lon - v) < 1e-9 for v in lons)
+        ]
+        assert on_node, f"{name} has no usgs_160 site on an exact node"
+
+
+def test_the_grids_do_not_overlap():
+    """Two grids covering the same node would disagree about it on a map."""
+    boxes = {
+        name: (spec.lat_min, spec.lat_max, spec.lon_min, spec.lon_max)
+        for name, spec in GRIDS.items()
+    }
+    names = sorted(boxes)
+    for i, a in enumerate(names):
+        for b in names[i + 1 :]:
+            a0, a1, a2, a3 = boxes[a]
+            b0, b1, b2, b3 = boxes[b]
+            overlaps = a0 <= b1 and b0 <= a1 and a2 <= b3 and b2 <= a3
+            assert not overlaps, f"{a} and {b} overlap"

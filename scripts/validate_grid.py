@@ -4,8 +4,8 @@ Run this after a build, and any time you want to satisfy yourself the database
 still means what it claims. It exits non-zero on the first failing check, so it
 is usable from a shell or a hook.
 
-    python scripts/validate_grid.py            # offline
-    python scripts/validate_grid.py --network  # also re-pull a few nodes live
+    python scripts/validate_grid.py --grid seattle            # offline
+    python scripts/validate_grid.py --grid seattle --network  # + a live sample
 
 It checks five things:
 
@@ -37,9 +37,9 @@ import pandas as pd
 
 from frer import landmask, usgs_api
 from frer.grid import (
-    BAY_AREA,
     COORD_DECIMALS,
     GRID_COLUMNS,
+    GRIDS,
     RATIO_COLUMNS,
     VALUE_COLUMNS,
     add_ratios,
@@ -457,9 +457,15 @@ def main(argv=None) -> int:
         "--nodes", type=int, default=SPOT_CHECK_NODES, help="how many to re-pull"
     )
     ap.add_argument("--seed", type=int, help="make the sample reproducible")
+    ap.add_argument(
+        "--grid",
+        choices=sorted(GRIDS),
+        default="bay_area",
+        help="which grid to validate (default: bay_area)",
+    )
     args = ap.parse_args(argv)
 
-    spec = BAY_AREA
+    spec = GRIDS[args.grid]
     slug = VERSION.lower().replace(" ", "")
     csv_path = DATA_DIR / f"{spec.name}_{slug}.csv.gz"
     manifest_path = DATA_DIR / f"{spec.name}_{slug}.json"
