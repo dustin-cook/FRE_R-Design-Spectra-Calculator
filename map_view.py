@@ -87,6 +87,11 @@ INITIAL_ZOOM = 3.3
 MIN_ZOOM = 2.5
 MAX_ZOOM = 12
 
+# Zoom the map flies to when it is centred on one site, such as one just added
+# by coordinate: close enough to see the neighbourhood, wide enough to keep the
+# surrounding pins and heatmap in view.
+FOCUS_ZOOM = 9
+
 MAP_HEIGHT = 620  # px; the map is the page, so it takes most of the viewport
 
 # Pin colours. The app pins Streamlit's light theme (see
@@ -433,6 +438,7 @@ def site_map(
     readout=None,
     contours=None,
     custom_ids=(),
+    center=None,
 ) -> pdk.Deck:
     """Build the zoomable site map.
 
@@ -455,6 +461,12 @@ def site_map(
 
     ``contours`` is an optional list of traced band boundaries for
     :func:`contour_layer`, drawn over the overlay.
+
+    ``center`` is an optional ``(lat, lon)`` to open on, at
+    :data:`FOCUS_ZOOM`, instead of the whole country. Streamlit moves a live
+    map only when this view changes from one render to the next, so a caller
+    that keeps passing the same centre keeps the viewer's own panning and
+    zooming, and a new centre flies the map to it.
 
     Vendored state outlines used to be drawn underneath as an offline
     fallback; they went once it turned out Streamlit always draws a tiled
@@ -486,9 +498,9 @@ def site_map(
         layers=layers,
         map_style=TILE_BASEMAP,
         initial_view_state=pdk.ViewState(
-            latitude=INITIAL_LATITUDE,
-            longitude=INITIAL_LONGITUDE,
-            zoom=INITIAL_ZOOM,
+            latitude=INITIAL_LATITUDE if center is None else float(center[0]),
+            longitude=INITIAL_LONGITUDE if center is None else float(center[1]),
+            zoom=INITIAL_ZOOM if center is None else FOCUS_ZOOM,
             min_zoom=MIN_ZOOM,
             max_zoom=MAX_ZOOM,
         ),

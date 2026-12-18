@@ -87,6 +87,29 @@ def test_selecting_an_added_site_still_marks_it_selected():
     assert rows[3]["size"] == map_view.SELECTED_PIN_SIZE
 
 
+def view_state(**kwargs) -> dict:
+    """The serialised opening view, as the browser receives it."""
+    return json.loads(map_view.site_map(SITES, **kwargs).to_json())["initialViewState"]
+
+
+def test_the_map_opens_on_the_whole_country():
+    """With no centre given, the view is the conterminous U.S."""
+    view = view_state()
+    assert view["latitude"] == map_view.INITIAL_LATITUDE
+    assert view["longitude"] == map_view.INITIAL_LONGITUDE
+    assert view["zoom"] == map_view.INITIAL_ZOOM
+
+
+def test_a_centre_moves_the_view_onto_it():
+    """A site added by coordinate is where the map goes, zoomed in on it."""
+    view = view_state(center=(47.60, -122.30))
+    assert view["latitude"] == 47.60
+    assert view["longitude"] == -122.30
+    assert view["zoom"] == map_view.FOCUS_ZOOM
+    assert view["minZoom"] == map_view.MIN_ZOOM
+    assert view["maxZoom"] == map_view.MAX_ZOOM
+
+
 def test_every_pin_state_is_in_the_atlas():
     """An icon the atlas does not map draws nothing at all."""
     assert set(map_view.PIN_ICON_MAPPING) == {

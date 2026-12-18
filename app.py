@@ -105,6 +105,12 @@ READOUT_PICK_KEY = "mapped_pick_on_readout"
 CUSTOM_SITES_KEY = "added_sites"
 CUSTOM_FOCUS_KEY = "added_site_focus"
 
+# Where the map is centred, as (lat, lon): the last site added by coordinate,
+# or absent for the whole-country view. Kept apart from CUSTOM_FOCUS_KEY on
+# purpose -- that one is dropped as soon as a pin is clicked, and following it
+# would throw the map back out to the whole country on that click.
+MAP_CENTER_KEY = "map_center"
+
 # Every site is developed for both code versions. The comparison is the
 # question this page is for, and a precomputed site answers both out of one
 # cache file -- so the only cost is on an added site, which pays a second USGS
@@ -395,6 +401,8 @@ def add_site_dialog() -> None:
     # page is pointed at it directly, and the rerun is what draws it. It also
     # closes the dialog, which is how a dialog is dismissed from the script.
     st.session_state[CUSTOM_FOCUS_KEY] = record["id"]
+    # And the map flies to it: a new centre is what moves a live map.
+    st.session_state[MAP_CENTER_KEY] = (record["lat"], record["lon"])
     st.rerun()
 
 
@@ -667,6 +675,11 @@ def render_site_map(
     country every time they picked a site, which is the opposite of the point.
     Comparing against the current state is what stops the rerun repeating:
     deck.gl keeps reporting the same selection until it changes.
+
+    The view is centred on the last site added by coordinate, if any. It
+    holds still between adds -- Streamlit moves a live map only when its
+    initial view changes -- so it flies there once and then leaves panning to
+    the viewer.
     """
     event = st.pydeck_chart(
         map_view.site_map(
@@ -684,6 +697,7 @@ def render_site_map(
             ),
             contours=contours,
             custom_ids=custom_ids,
+            center=st.session_state.get(MAP_CENTER_KEY),
         ),
         height=map_view.MAP_HEIGHT,
         width="stretch",
