@@ -175,3 +175,23 @@ def test_clicked_site_id_takes_the_most_recent_pick():
     """With several picked objects the last one is the current selection."""
     payload = {"objects": {map_view.SITE_LAYER_ID: [{"id": 7}, {"id": 99}]}}
     assert map_view.clicked_site_id(payload) == 99
+
+
+def test_one_bitmap_layer_per_region():
+    """Several regions draw as several images, each with its own layer id."""
+    overlays = [
+        ("data:image/png;base64,AA==", (-122.5, 37.2, -121.7, 38.1)),
+        ("data:image/png;base64,AA==", (-118.8, 33.6, -117.6, 34.4)),
+    ]
+    deck = json.loads(map_view.site_map(SITES, overlay=overlays).to_json())
+    bitmaps = [layer for layer in deck["layers"] if layer["@@type"] == "BitmapLayer"]
+    assert [layer["id"] for layer in bitmaps] == [
+        map_view.HEATMAP_LAYER_ID,
+        f"{map_view.HEATMAP_LAYER_ID}-1",
+    ]
+
+
+def test_a_single_overlay_pair_is_still_accepted():
+    overlay = ("data:image/png;base64,AA==", (-122.5, 37.2, -121.7, 38.1))
+    deck = json.loads(map_view.site_map(SITES, overlay=overlay).to_json())
+    assert sum(layer["@@type"] == "BitmapLayer" for layer in deck["layers"]) == 1

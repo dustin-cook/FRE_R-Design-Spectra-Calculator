@@ -935,3 +935,103 @@ def test_the_contours_sit_over_the_fill_and_under_the_pins(table):
         map_view.READOUT_LAYER_ID,
         map_view.SITE_LAYER_ID,
     ]
+
+
+# --- every region ----------------------------------------------------------
+
+
+def _region_database(name):
+    from frer.grid import GRIDS
+
+    csv = REPO_ROOT / "data" / "grid" / f"{name}_asce7-28.csv.gz"
+    manifest_path = REPO_ROOT / "data" / "grid" / f"{name}_asce7-28.json"
+    if not (csv.exists() and manifest_path.exists()):
+        pytest.skip(f"no committed database for {name}")
+    manifest = load_manifest(manifest_path)
+    table = heatmap.fill_refused(load_grid(csv), manifest.get("refused", []))
+    return GRIDS[name], table, manifest
+
+
+@pytest.mark.parametrize("name", ["bay_area", "la", "seattle"])
+def test_every_committed_region_draws(name):
+    """Each committed database renders against its own coastline.
+
+    The app once drew only the Bay Area while two more databases sat in
+    data/grid unused; this is the check that would have said so.
+    """
+    spec, table, manifest = _region_database(name)
+    heatmap.check_coastline(manifest, spec.coastline)
+    overlay = heatmap.render(table, "D", "sds", coastline=spec.coastline)
+    assert overlay.land_nodes > 0
+    assert heatmap.contours(table, "D", "sds", coastline=spec.coastline)
+    assert heatmap.sample_surface(table, "D", "sds", coastline=spec.coastline).points
+
+
+def test_a_shared_scale_spans_every_region():
+    regions = [_region_database(name) for name in ("bay_area", "la", "seattle")]
+    low, high = heatmap.shared_limits(
+        [(table, spec.coastline) for spec, table, _ in regions], "D", "sds"
+    )
+    for spec, table, _ in regions:
+        rows = heatmap.field_values(table, "D", heatmap.FIELDS["sds"])
+        own_low, own_high = heatmap.colour_limits(rows, spec.coastline)
+        assert low <= own_low and own_high <= high
+
+
+def test_contours_skip_levels_the_surface_never_reaches(table):
+    """A scale shared with a higher-valued region puts levels above this one."""
+    rows = heatmap.field_values(table, "D", heatmap.FIELDS["sds"])
+    low, high = heatmap.colour_limits(rows, BAY_AREA.coastline)
+    paths = heatmap.contours(table, "D", "sds", limits=(low, high * 3))
+    assert all(len(path["path"]) >= 2 for path in paths)
+
+
+def _rectangle(missing=()):
+    rows = []
+    for lat in (37.0, 37.025, 37.05):
+        for lon in (-122.05, -122.025, -122.0):
+            if (lat, lon) in missing:
+                continue
+            rows.append(
+                {
+                    "lat": lat,
+                    "lon": lon,
+                    "site_class": "D",
+                    **dict.fromkeys(heatmap.VALUE_COLUMNS, lat + lon / 10),
+                }
+            )
+    return pd.DataFrame(rows)
+
+
+def test_a_declared_refusal_is_filled_from_its_neighbours():
+    full = _rectangle()
+    holed = _rectangle(missing={(37.025, -122.025)})
+    refused = [{"lat": 37.025, "lon": -122.025, "site_class": "D"}]
+    filled = heatmap.fill_refused(holed, refused)
+    assert len(filled) == len(full)
+    centre = filled[(filled["lat"] == 37.025) & (filled["lon"] == -122.025)]
+    # The surface is linear, so the neighbour mean is exact.
+    assert centre[SDS_COLUMN].iloc[0] == pytest.approx(37.025 - 12.2025)
+
+
+def test_a_run_of_refusals_fills_from_the_outside_in():
+    missing = {(37.025, -122.05), (37.025, -122.025), (37.025, -122.0)}
+    refused = [{"lat": lat, "lon": lon, "site_class": "D"} for lat, lon in missing]
+    filled = heatmap.fill_refused(_rectangle(missing=missing), refused)
+    assert len(filled) == 9
+    assert not filled[heatmap.VALUE_COLUMNS].isna().any().any()
+
+
+def test_an_undeclared_hole_is_still_refused():
+    holed = _rectangle(missing={(37.025, -122.025)})
+    assert heatmap.fill_refused(holed, []) is holed
+    with pytest.raises(heatmap.HeatmapError, match="missing from the rectangle"):
+        heatmap.render(holed, "D", "sds", coastline=None)
+
+
+def test_the_legend_says_when_nodes_were_filled(table):
+    overlay = heatmap.render(table, "D", "sds")
+    assert "would not compute" not in heatmap.legend_html(overlay, "ASCE 7-28")
+    assert "5 nodes the USGS service would not compute are filled" in (
+        heatmap.legend_html(overlay, "ASCE 7-28", filled=5)
+    )

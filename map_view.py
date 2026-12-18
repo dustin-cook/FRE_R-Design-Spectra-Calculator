@@ -264,7 +264,9 @@ def _site_layer(sites, selected_id, custom_ids=()) -> pdk.Layer:
     )
 
 
-def heatmap_layer(image_uri, bounds, opacity=HEATMAP_OPACITY) -> pdk.Layer:
+def heatmap_layer(
+    image_uri, bounds, opacity=HEATMAP_OPACITY, layer_id=HEATMAP_LAYER_ID
+) -> pdk.Layer:
     """The gridded design-value surface, as a single image.
 
     A ``BitmapLayer`` rather than drawn cells, and not for performance. While
@@ -288,7 +290,7 @@ def heatmap_layer(image_uri, bounds, opacity=HEATMAP_OPACITY) -> pdk.Layer:
 
     return pdk.Layer(
         "BitmapLayer",
-        id=HEATMAP_LAYER_ID,
+        id=layer_id,
         data=None,
         # Quoted for the same reason the pin atlas is: pydeck reads a bare
         # string as a deck.gl expression, so an unquoted data URI reaches the
@@ -443,8 +445,9 @@ def site_map(
     with the calculator; their pins are green.
 
     ``overlay`` is an optional ``(image_uri, bounds)`` pair -- a rendered
-    field from :mod:`frer.heatmap` -- drawn underneath the pins. None leaves
-    the map exactly as it was before the overlay existed.
+    field from :mod:`frer.heatmap` -- drawn underneath the pins, or a list of
+    such pairs, one per gridded region. None leaves the map exactly as it was
+    before the overlay existed.
 
     ``readout`` is an optional ``(points, half_lat, half_lon, detail)`` tuple
     for :func:`readout_layer`, the invisible grid that answers hovers and
@@ -465,10 +468,12 @@ def site_map(
         raise ValueError(f"sites is missing column(s) {sorted(missing)}")
 
     layers = []
-    if overlay is not None:
-        image_uri, bounds = overlay
-        # First, so the pins draw on top of it rather than under it.
-        layers.append(heatmap_layer(image_uri, bounds))
+    for index, (image_uri, bounds) in enumerate(_overlays(overlay)):
+        # First, so the pins draw on top of it rather than under it. One
+        # image per region: each is its own rectangle, and an image spanning
+        # all of them would be almost entirely empty pixels.
+        layer_id = HEATMAP_LAYER_ID if index == 0 else f"{HEATMAP_LAYER_ID}-{index}"
+        layers.append(heatmap_layer(image_uri, bounds, layer_id=layer_id))
     if contours:
         # Over the fill, under the pins: the lines explain the wash, and a
         # pin has to stay clickable where one crosses it.
@@ -500,6 +505,15 @@ def site_map(
             },
         },
     )
+
+
+def _overlays(overlay) -> list:
+    """``overlay`` as a list of ``(image_uri, bounds)`` pairs."""
+    if overlay is None:
+        return []
+    if len(overlay) == 2 and isinstance(overlay[0], str):
+        return [overlay]
+    return list(overlay)
 
 
 def clicked_site_id(selection) -> int | None:

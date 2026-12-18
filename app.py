@@ -11,6 +11,7 @@ usable from the CLI, the tests, and any other front end.
 Run locally with ``streamlit run app.py``.
 """
 
+from dataclasses import replace
 from pathlib import Path
 
 import altair as alt
@@ -20,7 +21,7 @@ import streamlit as st
 import map_view
 from frer import __version__, heatmap, usgs_api
 from frer.cache import cache_path, load_entry
-from frer.grid import BAY_AREA, load_grid, load_manifest
+from frer.grid import GRIDS, load_grid, load_manifest
 from frer.params import (
     DE_ORIENTATION,
     FR_ORIENTATION,
@@ -59,11 +60,34 @@ PRECOMPUTED_CACHE_DIR = REPO_ROOT / "tests" / "usgs_cache"
 # so the unused sites.csv columns would otherwise be sent on every rerun.
 MAP_COLUMNS = ["id", "name", "lat", "lon"]
 
-# The gridded heatmap overlay.
+# The gridded heatmap overlay. Every region registered in frer.grid.GRIDS
+# whose database is committed under data/grid is drawn; a region without one
+# is simply absent from the map rather than an error, so a checkout carrying
+# only some of the databases still draws those.
 GRID_DIR = REPO_ROOT / "data" / "grid"
-GRID_CSV = GRID_DIR / "bay_area_asce7-28.csv.gz"
-GRID_JSON = GRID_DIR / "bay_area_asce7-28.json"
+GRID_SLUG = "asce7-28"
 GRID_VERSION = "ASCE 7-28"
+
+# How the map's caption names each region, by grid name.
+REGION_LABELS = {
+    "bay_area": "the San Francisco Bay Area",
+    "la": "Los Angeles",
+    "seattle": "Seattle",
+}
+
+
+def grid_files(name: str) -> tuple[Path, Path]:
+    """``(csv, manifest)`` for one region's committed database."""
+    return (
+        GRID_DIR / f"{name}_{GRID_SLUG}.csv.gz",
+        GRID_DIR / f"{name}_{GRID_SLUG}.json",
+    )
+
+
+def grid_regions() -> list[str]:
+    """The regions with a committed database, in :data:`frer.grid.GRIDS` order."""
+    return [name for name in GRIDS if all(path.exists() for path in grid_files(name))]
+
 
 # Session-state key for the mapped site. Plain state rather than a widget key:
 # the map is the only thing that selects a site, so nothing else writes it and
@@ -424,56 +448,105 @@ def data_stamp() -> tuple:
     """
     return tuple(
         (path.name, stat.st_size, stat.st_mtime_ns)
-        for path, stat in ((p, p.stat()) for p in (GRID_CSV, GRID_JSON))
+        for path, stat in (
+            (p, p.stat()) for name in grid_regions() for p in grid_files(name)
+        )
     )
 
 
-def grid_database():
-    """The committed gridded database, or ``(None, None)`` if it is absent.
+def grid_database() -> dict:
+    """``{region: (table, manifest)}`` for every committed database.
 
-    Absent rather than fatal: the calculator's single-site flow does not need
-    it, so a checkout without it should lose the overlay and nothing else.
+    Empty rather than fatal when there are none: the calculator's single-site
+    flow does not need them, so a checkout without data/grid should lose the
+    overlay and nothing else.
     """
-    if not (GRID_CSV.exists() and GRID_JSON.exists()):
-        return None, None
+    if not grid_regions():
+        return {}
     return _grid_database(data_stamp())
 
 
 @st.cache_data(show_spinner=False)
 def _grid_database(stamp):
-    return load_grid(GRID_CSV), load_manifest(GRID_JSON)
+    """Each region's table, with its declared refusals filled for display.
+
+    The fill happens once, here, so the image, the contours and the hover
+    readout are all drawn from the same filled frame; see
+    :func:`frer.heatmap.fill_refused`.
+    """
+    databases = {}
+    for name in grid_regions():
+        csv, manifest_path = grid_files(name)
+        manifest = load_manifest(manifest_path)
+        table = heatmap.fill_refused(load_grid(csv), manifest.get("refused", []))
+        databases[name] = (table, manifest)
+    return databases
+
+
+def _regions_and_limits(site_class: str, field_key: str):
+    """``(databases, limits)``: every region, and the one scale they share."""
+    databases = grid_database()
+    limits = heatmap.shared_limits(
+        [(table, GRIDS[name].coastline) for name, (table, _) in databases.items()],
+        site_class,
+        field_key,
+    )
+    return databases, limits
 
 
 @st.cache_data(show_spinner=False)
 def render_overlay(stamp, site_class: str, field_key: str):
-    """One rendered field, cached across reruns.
+    """One rendered field, one image per region, cached across reruns.
 
     ``stamp`` is :func:`data_stamp`: it takes no part in the render, only in
     the cache key, so new data cannot be served from an old cache.
 
-    The first render builds the coastline clip, which is the expensive part
+    Every region is drawn on one colour scale -- see
+    :func:`frer.heatmap.shared_limits` -- and clipped to its own coastline.
+
+    The first render builds the coastline clips, which is the expensive part
     and is then shared by every field and class; after it, switching is
     nearly free. Caching here as well means a rerun from clicking a pin does
     not redo even that.
     """
-    table, manifest = grid_database()
-    if table is None:
+    if not grid_database():
         return None
-    heatmap.check_coastline(manifest, BAY_AREA.coastline)
-    return heatmap.render(table, site_class, field_key)
+    databases, limits = _regions_and_limits(site_class, field_key)
+    overlays = []
+    for name, (table, manifest) in databases.items():
+        coastline = GRIDS[name].coastline
+        heatmap.check_coastline(manifest, coastline)
+        overlays.append(
+            heatmap.render(
+                table, site_class, field_key, coastline=coastline, limits=limits
+            )
+        )
+    return overlays
 
 
 @st.cache_data(show_spinner=False)
 def contour_paths(stamp, site_class: str, field_key: str):
     """The band boundaries as lines, cached across reruns.
 
-    Traced from the same database the image is drawn from, so the lines fall
-    exactly where the fill changes colour.
+    Traced from the same database the image is drawn from, on the same shared
+    scale, so the lines fall exactly where the fill changes colour and a level
+    means the same value in every region.
     """
-    table, _ = grid_database()
-    if table is None:
+    if not grid_database():
         return None
-    return heatmap.contours(table, site_class, field_key)
+    databases, limits = _regions_and_limits(site_class, field_key)
+    paths = []
+    for name, (table, _) in databases.items():
+        paths.extend(
+            heatmap.contours(
+                table,
+                site_class,
+                field_key,
+                coastline=GRIDS[name].coastline,
+                limits=limits,
+            )
+        )
+    return paths
 
 
 @st.cache_data(show_spinner=False)
@@ -485,11 +558,40 @@ def sample_surface(stamp, site_class: str, field_key: str):
     costs about fifty milliseconds. A second file holding the same numbers
     would need its own manifest and its own validation, and could go stale
     against the database the day one was rebuilt without the other.
+
+    Every region's cells go into one readout layer. That needs one cell size,
+    which holds while every grid is built at the same step.
     """
-    table, _ = grid_database()
-    if table is None:
+    databases = grid_database()
+    if not databases:
         return None
-    return heatmap.sample_surface(table, site_class, field_key)
+    samples = [
+        heatmap.sample_surface(
+            table, site_class, field_key, coastline=GRIDS[name].coastline
+        )
+        for name, (table, _) in databases.items()
+    ]
+    first = samples[0]
+    if any(
+        (other.half_lat, other.half_lon) != (first.half_lat, first.half_lon)
+        for other in samples[1:]
+    ):
+        raise heatmap.HeatmapError(
+            "the gridded regions are built at different steps, so their hover "
+            "cells cannot share one readout layer"
+        )
+    return replace(
+        first, points=tuple(point for other in samples for point in other.points)
+    )
+
+
+def filled_nodes(site_class: str) -> int:
+    """How many nodes of this class the map draws from a refusal fill."""
+    return sum(
+        entry["site_class"] == site_class
+        for _, manifest in grid_database().values()
+        for entry in manifest.get("refused", [])
+    )
 
 
 def heatmap_field_input():
@@ -506,8 +608,7 @@ def heatmap_field_input():
     one the map is opened for, so the switch went too.
     """
     st.sidebar.header("Heatmap")
-    table, _ = grid_database()
-    if table is None:
+    if not grid_database():
         st.sidebar.caption(
             "No gridded database in `data/grid`. Build one with "
             "`python scripts/build_grid.py`."
@@ -571,7 +672,11 @@ def render_site_map(
         map_view.site_map(
             sites[MAP_COLUMNS],
             selected_id,
-            overlay=(overlay.data_uri, overlay.bounds) if overlay else None,
+            overlay=(
+                [(region.data_uri, region.bounds) for region in overlay]
+                if overlay
+                else None
+            ),
             readout=(
                 (samples.points, samples.half_lat, samples.half_lon, samples.detail)
                 if samples is not None
@@ -586,11 +691,20 @@ def render_site_map(
         on_select="rerun",
         selection_mode="single-object",
     )
-    if overlay is not None:
+    if overlay:
         # Under the map rather than beside it: the bar has to be read against
         # the colours it explains, and the sidebar is the wrong side of the
-        # page from most of them.
-        st.markdown(heatmap.legend_html(overlay, GRID_VERSION), unsafe_allow_html=True)
+        # page from most of them. One legend for every region, which is what
+        # the shared scale buys; only the node count has to be summed.
+        legend = replace(
+            overlay[0], land_nodes=sum(region.land_nodes for region in overlay)
+        )
+        st.markdown(
+            heatmap.legend_html(
+                legend, GRID_VERSION, filled=filled_nodes(legend.site_class)
+            ),
+            unsafe_allow_html=True,
+        )
     added = len(custom_ids)
     st.caption(
         f"{len(sites)} sites. Click a marker for its design spectra; scroll to "
@@ -603,14 +717,22 @@ def render_site_map(
             else "."
         )
         + (
-            " The heatmap covers the San Francisco Bay Area only — zoom in to read it."
-            if overlay is not None
+            f" The heatmap covers {region_list()} — zoom in to read it."
+            if overlay
             else ""
         )
     )
 
     if _apply_map_selection(event.selection, samples is not None):
         st.rerun()
+
+
+def region_list() -> str:
+    """The mapped regions in prose: "A", "A and B", "A, B and C"."""
+    names = [REGION_LABELS.get(name, name) for name in grid_regions()]
+    if len(names) <= 1:
+        return "".join(names)
+    return ", ".join(names[:-1]) + " and " + names[-1]
 
 
 def _apply_map_selection(selection, has_readout) -> bool:

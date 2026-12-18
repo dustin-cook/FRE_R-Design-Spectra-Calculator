@@ -61,11 +61,13 @@ from matplotlib.path import Path as MplPath
 
 from frer import landmask
 from frer.grid import (
+    COORD_DECIMALS,
     RATIO_COLUMNS,
     SD1_COLUMN,
     SD1FR_COLUMN,
     SDS_COLUMN,
     SDSFR_COLUMN,
+    VALUE_COLUMNS,
     add_ratios,
 )
 
@@ -312,6 +314,111 @@ def _grid_array(rows: pd.DataFrame) -> tuple[np.ndarray, np.ndarray, np.ndarray]
     )
 
 
+def fill_refused(table: pd.DataFrame, refused) -> pd.DataFrame:
+    """``table`` with every declared refusal filled from its neighbours.
+
+    The hazard service refuses the odd individual coordinate outright (see
+    :func:`frer.grid._preflight_candidates`), and a build records each one in
+    the manifest's ``refused`` list rather than leaving an unexplained gap.
+    :func:`_grid_array` will not draw a rectangle with a hole in it, so a
+    database with any refusal at all could not be mapped.
+
+    Only the pairs the manifest declares are filled; any other hole is left
+    for :func:`_grid_array` to refuse, exactly as before. Each one takes the
+    mean of its available north/south/east/west neighbours -- for a lone gap
+    that is the average of the two straight lines through it, i.e. the same
+    linear interpolation the rest of the map uses, across two cells instead
+    of one. A run of adjacent refusals fills from the outside in.
+
+    This is a display fill and nothing else: the committed database is not
+    changed, and the filled rows exist only in the frame handed to the
+    renderer.
+    """
+    declared = {
+        (
+            round(float(entry["lat"]), COORD_DECIMALS),
+            round(float(entry["lon"]), COORD_DECIMALS),
+            entry["site_class"],
+        )
+        for entry in refused or ()
+    }
+    if not declared or table.empty:
+        return table
+
+    # The axes come from the refusals as well as the rows, so a line of nodes
+    # refused in every class is still a line of the rectangle.
+    lats = np.unique(
+        np.concatenate(
+            [table["lat"].round(COORD_DECIMALS), [lat for lat, _, _ in declared]]
+        )
+    )
+    lons = np.unique(
+        np.concatenate(
+            [table["lon"].round(COORD_DECIMALS), [lon for _, lon, _ in declared]]
+        )
+    )
+    lat_index = {lat: row for row, lat in enumerate(lats)}
+    lon_index = {lon: column for column, lon in enumerate(lons)}
+    columns = [column for column in VALUE_COLUMNS if column in table.columns]
+
+    added = []
+    for site_class, rows in table.groupby("site_class", sort=False):
+        gaps = [
+            (lat, lon)
+            for lat, lon, declared_class in declared
+            if declared_class == site_class
+        ]
+        if not gaps:
+            continue
+        grid = np.full((len(columns), len(lats), len(lons)), np.nan)
+        rows_lat = rows["lat"].round(COORD_DECIMALS).map(lat_index).to_numpy()
+        rows_lon = rows["lon"].round(COORD_DECIMALS).map(lon_index).to_numpy()
+        grid[:, rows_lat, rows_lon] = rows[columns].to_numpy(dtype=float).T
+
+        todo = {
+            (lat_index[lat], lon_index[lon])
+            for lat, lon in gaps
+            if np.isnan(grid[0, lat_index[lat], lon_index[lon]])
+        }
+        while todo:
+            filled = {}
+            for row, column in todo:
+                neighbours = [
+                    grid[:, r, c]
+                    for r, c in (
+                        (row - 1, column),
+                        (row + 1, column),
+                        (row, column - 1),
+                        (row, column + 1),
+                    )
+                    if 0 <= r < len(lats)
+                    and 0 <= c < len(lons)
+                    and not np.isnan(grid[0, r, c])
+                ]
+                if neighbours:
+                    filled[(row, column)] = np.mean(neighbours, axis=0)
+            if not filled:
+                break  # an island of refusals with nothing around it to use
+            for (row, column), values in filled.items():
+                grid[:, row, column] = values
+                added.append(
+                    {
+                        "lat": lats[row],
+                        "lon": lons[column],
+                        "site_class": site_class,
+                        **dict(zip(columns, values, strict=True)),
+                    }
+                )
+            todo -= filled.keys()
+
+    if not added:
+        return table
+    out = pd.concat([table, pd.DataFrame(added)], ignore_index=True)
+    return out.sort_values(["lat", "lon", "site_class"], kind="stable").reset_index(
+        drop=True
+    )
+
+
 def _upsample(values, src_lats, src_lons, out_lats, out_lons) -> np.ndarray:
     """Bilinear interpolation onto a finer regular grid.
 
@@ -392,6 +499,10 @@ def contours(
         red, green, blue, _ = COLORMAP((index + 1) / (bands - 1), bytes=True)
         colour = [*_darken((red, green, blue), CONTOUR_DARKEN), CONTOUR_ALPHA]
         for segment in segments:
+            # A level the surface never reaches -- routine once a scale is
+            # shared with another region -- comes back as an empty segment.
+            if len(segment) < 2:
+                continue
             if coastline is None:
                 runs = [segment]
             else:
@@ -552,6 +663,26 @@ def colour_limits(rows: pd.DataFrame, coastline: str | None) -> tuple[float, flo
     if values.empty:
         raise HeatmapError("no land nodes to scale the colours from")
     return float(values.min()), float(values.max())
+
+
+def shared_limits(regions, site_class: str, field_key: str) -> tuple[float, float]:
+    """One colour scale spanning several regions' land rows.
+
+    ``regions`` is ``(table, coastline)`` per region. Regions drawn on the
+    same map share one legend, so they have to share one scale: with a scale
+    per region the same colour would mean a different value in each city,
+    and the legend could only be right about one of them.
+    """
+    if field_key not in FIELDS:
+        raise HeatmapError(f"unknown field {field_key!r}; have {sorted(FIELDS)}")
+    field = FIELDS[field_key]
+    limits = [
+        colour_limits(field_values(table, site_class, field), coastline)
+        for table, coastline in regions
+    ]
+    if not limits:
+        raise HeatmapError("no regions to scale the colours from")
+    return min(low for low, _ in limits), max(high for _, high in limits)
 
 
 def render(
@@ -787,7 +918,9 @@ def legend_ticks(vmin: float, vmax: float, count: int = LEGEND_TICKS) -> list[fl
     return [vmin + step * index for index in range(count)]
 
 
-def legend_html(overlay: Overlay, version: str, ticks: int = LEGEND_TICKS) -> str:
+def legend_html(
+    overlay: Overlay, version: str, ticks: int = LEGEND_TICKS, filled: int = 0
+) -> str:
     """The colour bar, its scale, and what the colours mean.
 
     Built here rather than in the app so it can be tested without Streamlit,
@@ -798,6 +931,10 @@ def legend_html(overlay: Overlay, version: str, ticks: int = LEGEND_TICKS) -> st
     ``version`` is stated rather than inferred. The overlay is ASCE 7-28 only
     and must not appear to follow the sidebar's code-version selector, which
     governs the single-site results underneath it.
+
+    ``filled`` is how many nodes on the map are :func:`fill_refused` fills
+    rather than service values; said when there are any, so a reader is not
+    left to assume every node was computed.
     """
     unit = f" {overlay.field.unit}" if overlay.field.unit else ""
 
@@ -850,7 +987,15 @@ def legend_html(overlay: Overlay, version: str, ticks: int = LEGEND_TICKS) -> st
         f"Site class {overlay.site_class} &middot; {version} &middot; "
         f"{overlay.land_nodes:,} grid nodes on land, interpolated into "
         f"{overlay.bands} steps; the lines on the map are the step "
-        "boundaries. Water is not shown.</div>"
+        "boundaries. Water is not shown."
+        + (
+            f" {filled} node{'' if filled == 1 else 's'} the USGS service "
+            f"would not compute {'is' if filled == 1 else 'are'} filled from "
+            "neighbouring nodes."
+            if filled
+            else ""
+        )
+        + "</div>"
         f"{caveat}"
         "</div>"
     )
