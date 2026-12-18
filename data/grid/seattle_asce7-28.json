@@ -1,0 +1,160 @@
+{
+  "built_at": "2026-12-03T19:23:04Z",
+  "calculator_version": "1.0.0",
+  "coastline": "seattle_land",
+  "coastline_sha256": "2b95db7276834958da02ffd26e2101cd051e1ea2de4d702af29f5a0bd757c76b",
+  "columns": [
+    "lat",
+    "lon",
+    "site_class",
+    "Sds_RotD100",
+    "Sd1_RotD100",
+    "Sdsfr_RotD50",
+    "Sd1fr_RotD50"
+  ],
+  "coordinate_precision": 4,
+  "git_sha": "67d451bb1c5dbd7943ae73bc9993cdf92137e29c",
+  "grid": {
+    "coastline": "seattle_land",
+    "lat_max": 48.05,
+    "lat_min": 47.0,
+    "lon_max": -121.85,
+    "lon_min": -122.95,
+    "name": "seattle",
+    "nodes": 1935,
+    "step": 0.025
+  },
+  "nshm": 2023,
+  "nshm_edition": "2023.R1",
+  "preflight": {
+    "adequate": true,
+    "attempts": [],
+    "checked": true,
+    "interpolation_error": 0.000957240618087707,
+    "lat": 47.525,
+    "lons": {
+      "midpoint": -122.3125,
+      "neighbour": -122.3,
+      "node": -122.325
+    },
+    "midpoint_vs_neighbour": 0.005429437492959687,
+    "midpoint_vs_node": 0.005952425478369113,
+    "site_class": "BC",
+    "step": 0.025,
+    "tolerance": 0.02,
+    "verdict": "interpolating between 0.025 deg nodes is within 0.10% of the service (tolerance 2%); hazard itself moves 0.6% across half a cell, which the stored endpoints carry",
+    "version": "ASCE 7-28"
+  },
+  "refused": [
+    {
+      "error": "USGSApiError: hazard call status: error",
+      "lat": 47.075,
+      "lon": -122.125,
+      "site_class": "BC"
+    },
+    {
+      "error": "USGSApiError: hazard call status: error",
+      "lat": 47.075,
+      "lon": -122.025,
+      "site_class": "BC"
+    },
+    {
+      "error": "USGSApiError: hazard call status: error",
+      "lat": 47.1,
+      "lon": -122.15,
+      "site_class": "BC"
+    },
+    {
+      "error": "USGSApiError: hazard call status: error",
+      "lat": 47.575,
+      "lon": -122.875,
+      "site_class": "BC"
+    },
+    {
+      "error": "USGSApiError: hazard call status: error",
+      "lat": 47.575,
+      "lon": -122.85,
+      "site_class": "BC"
+    },
+    {
+      "error": "USGSApiError: hazard call status: error",
+      "lat": 47.575,
+      "lon": -122.825,
+      "site_class": "BC"
+    },
+    {
+      "error": "USGSApiError: hazard call status: error",
+      "lat": 47.425,
+      "lon": -121.875,
+      "site_class": "C"
+    },
+    {
+      "error": "USGSApiError: hazard call status: error",
+      "lat": 47.45,
+      "lon": -122.2,
+      "site_class": "C"
+    },
+    {
+      "error": "USGSApiError: hazard call status: error",
+      "lat": 47.325,
+      "lon": -122.125,
+      "site_class": "D"
+    },
+    {
+      "error": "USGSApiError: hazard call status: error",
+      "lat": 47.35,
+      "lon": -122.175,
+      "site_class": "D"
+    },
+    {
+      "error": "USGSApiError: hazard call status: error",
+      "lat": 47.35,
+      "lon": -122.15,
+      "site_class": "D"
+    },
+    {
+      "error": "USGSApiError: hazard call status: error",
+      "lat": 47.975,
+      "lon": -122.4,
+      "site_class": "D"
+    },
+    {
+      "error": "USGSApiError: hazard call status: error",
+      "lat": 48.0,
+      "lon": -122.35,
+      "site_class": "D"
+    },
+    {
+      "error": "USGSApiError: hazard call status: error",
+      "lat": 47.075,
+      "lon": -122.5,
+      "site_class": "E"
+    },
+    {
+      "error": "USGSApiError: hazard call status: error",
+      "lat": 47.3,
+      "lon": -122.275,
+      "site_class": "E"
+    },
+    {
+      "error": "USGSApiError: hazard call status: error",
+      "lat": 47.475,
+      "lon": -121.85,
+      "site_class": "E"
+    },
+    {
+      "error": "USGSApiError: hazard call status: error",
+      "lat": 47.825,
+      "lon": -122.3,
+      "site_class": "E"
+    }
+  ],
+  "rows": 7723,
+  "site_classes": {
+    "BC": 760,
+    "C": 530,
+    "D": 260,
+    "E": 150
+  },
+  "version": "ASCE 7-28"
+}

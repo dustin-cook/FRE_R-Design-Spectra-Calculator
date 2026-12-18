@@ -1,0 +1,57 @@
+{
+  "built_at": "2026-12-03T15:01:43Z",
+  "calculator_version": "1.0.0",
+  "coastline": "la_land",
+  "coastline_sha256": "7fe1cf55789224beac02f8cae524c62788ac5cd6a60cd8e41b1d1c36c212dcba",
+  "columns": [
+    "lat",
+    "lon",
+    "site_class",
+    "Sds_RotD100",
+    "Sd1_RotD100",
+    "Sdsfr_RotD50",
+    "Sd1fr_RotD50"
+  ],
+  "coordinate_precision": 4,
+  "git_sha": "67d451bb1c5dbd7943ae73bc9993cdf92137e29c",
+  "grid": {
+    "coastline": "la_land",
+    "lat_max": 34.45,
+    "lat_min": 33.6,
+    "lon_max": -117.65,
+    "lon_min": -118.85,
+    "name": "la",
+    "nodes": 1715,
+    "step": 0.025
+  },
+  "nshm": 2023,
+  "nshm_edition": "2023.R1",
+  "preflight": {
+    "adequate": true,
+    "attempts": [],
+    "checked": true,
+    "interpolation_error": 0.002797018405413719,
+    "lat": 34.025,
+    "lons": {
+      "midpoint": -118.0875,
+      "neighbour": -118.075,
+      "node": -118.1
+    },
+    "midpoint_vs_neighbour": 0.010518372503988684,
+    "midpoint_vs_node": 0.0054806498169177285,
+    "site_class": "BC",
+    "step": 0.025,
+    "tolerance": 0.02,
+    "verdict": "interpolating between 0.025 deg nodes is within 0.28% of the service (tolerance 2%); hazard itself moves 1.1% across half a cell, which the stored endpoints carry",
+    "version": "ASCE 7-28"
+  },
+  "refused": [],
+  "rows": 6860,
+  "site_classes": {
+    "BC": 760,
+    "C": 530,
+    "D": 260,
+    "E": 150
+  },
+  "version": "ASCE 7-28"
+}
